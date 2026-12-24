@@ -1,0 +1,113 @@
+name: Pinned Xbox recovery Windows QA only
+
+on:
+  workflow_dispatch:
+    inputs:
+      private_source:
+        description: "Exact reviewed private recovery candidate"
+        required: true
+        type: choice
+        options:
+          - 28ba262c3bdd105fdb86f464aa79b83a7c33fa2c
+      confirm_qa:
+        description: "Confirm review-only build and synthetic tests, no release"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xbox-recovery-windows-qa-only
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: >-
+      github.repository == 'loudply0-eng/Xbox-Hub-Builder' &&
+      github.repository_owner_id == '277810005' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor == 'loudply0-eng' &&
+      github.triggering_actor == 'loudply0-eng' &&
+      inputs.private_source == '28ba262c3bdd105fdb86f464aa79b83a7c33fa2c' &&
+      inputs.confirm_qa == true
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - name: Check out the exact owner's private candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 28ba262c3bdd105fdb86f464aa79b83a7c33fa2c
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          path: private-source
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+      - name: Verify fixed commit and tree without printing sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $head = (git -C private-source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne "28ba262c3bdd105fdb86f464aa79b83a7c33fa2c") { throw "Private commit mismatch." }
+          $tree = (git -C private-source rev-parse "HEAD^{tree}").Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -cne "439d4f036dadf69ac420e8351dae3ae92c3a94cd") { throw "Private tree mismatch." }
+          Write-Host "SOURCE_IDENTITY_VERIFIED=1"
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile and test without exposing private source or output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $logs = Join-Path $env:RUNNER_TEMP ("recovery-qa-logs-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $logs | Out-Null
+          function Invoke-Quiet([string]$Label, [string[]]$CommandArgs) {
+            $log = Join-Path $logs ($Label + ".log")
+            & dotnet @CommandArgs *> $log
+            if ($LASTEXITCODE -ne 0) { throw "$Label failed; private diagnostic output intentionally withheld." }
+            return $log
+          }
+          $app = "private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj"
+          $helper = "private-source/src/XboxHub.Updater/XboxHub.Updater.csproj"
+          $null = Invoke-Quiet "desktop-build" @("build", $app, "--configuration", "Release", "-p:UseAppHost=false", "--verbosity", "minimal")
+          $null = Invoke-Quiet "helper-build" @("build", $helper, "--configuration", "Release", "-p:UseAppHost=false", "--verbosity", "minimal")
+          Write-Host "BUILDS_PASSED=2"
+          $checks = @(
+            @{ Name = "StoragePlan"; Marker = "STORAGE_PLAN_ASSERTIONS"; Count = 17 },
+            @{ Name = "StorageServices"; Marker = "EXISTING_QA_SERVICE_INTEGRATION_ASSERTIONS"; Count = 12 },
+            @{ Name = "DesktopGuard"; Marker = "DESKTOP_HANDOFF_GUARD_ASSERTIONS"; Count = 8 },
+            @{ Name = "HelperGuard"; Marker = "HELPER_DRYRUN_ASSERTIONS"; Count = 23 },
+            @{ Name = "RunnerStorage"; Marker = "SYNTHETIC_RUNNER_STORAGE_ASSERTIONS"; Count = 19 }
+          )
+          $total = 0
+          foreach ($check in $checks) {
+            $fixture = Join-Path $env:RUNNER_TEMP ("recovery-fixture-" + $check.Name + "-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $fixture | Out-Null
+            $path = "private-source/qa/recovery-tests/$($check.Name)/$($check.Name).csproj"
+            $log = Invoke-Quiet $check.Name @("run", "--project", $path, "--configuration", "Release", "-p:UseAppHost=false", "--", $fixture)
+            $expected = "$($check.Marker)=$($check.Count)"
+            $matches = @(Get-Content -LiteralPath $log | Where-Object { $_ -ceq $expected })
+            if ($matches.Count -ne 1) { throw "$($check.Name) did not emit the expected numeric receipt." }
+            $total += [int]$check.Count
+            Write-Host $expected
+          }
+          $rollback = Invoke-Quiet "rollback" @("run", "--project", "private-source/src/XboxHub.Updater.Tests/XboxHub.Updater.Tests.csproj", "--configuration", "Release", "-p:UseAppHost=false")
+          $count = @(Get-Content -LiteralPath $rollback | Where-Object { $_ -match '^PASS:' }).Count
+          if ($count -ne 3) { throw "Unexpected rollback fixture result." }
+          if ($total -ne 79) { throw "Unexpected synthetic assertion count." }
+          Write-Host "SYNTHETIC_ASSERTIONS_PASSED=$total"
+          Write-Host "ROLLBACK_FIXTURES_PASSED=$count"
+          Write-Host "INSTALLATION_RUNS=0"
+          Write-Host "PUBLICATION_RUNS=0"
+          Write-Host "ORIGINAL_RELEASE_FILE_TESTS_RUN=0"
+          # No logs, package, source, executable, or signing material are uploaded.
+          @("BUILDS_PASSED=2","SYNTHETIC_ASSERTIONS_PASSED=79","ROLLBACK_FIXTURES_PASSED=3","INSTALLATION_RUNS=0","PUBLICATION_RUNS=0","ORIGINAL_RELEASE_FILE_TESTS_RUN=0") | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
