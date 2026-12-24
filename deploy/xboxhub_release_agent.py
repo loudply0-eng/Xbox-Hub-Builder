@@ -629,7 +629,7 @@ def verify_existing_manifest(path: Path) -> dict[str, Any] | None:
         fail("Existing stable manifest has an unknown signing key ID.")
     payload_bytes = base64.b64decode(envelope.get("payload", ""), validate=True)
     signature = base64.b64decode(envelope.get("signature", ""), validate=True)
-    load_trusted_public_key().verify(payload_bytes, signature, padding.PKCS1v15(), hashes.SHA256())
+    load_trusted_public_key().verify(signature, payload_bytes, padding.PKCS1v15(), hashes.SHA256())
     payload = json_loads_strict(payload_bytes)
     if not isinstance(payload, dict) or payload.get("channel") != "stable":
         fail("Existing stable manifest payload is invalid.")
@@ -666,6 +666,41 @@ def enforce_release_state(state: dict[str, Any] | None, version: str, sequence: 
         version != state["version"] or package_hash != state["packageSha256"]
     ):
         fail("Persistent release sequence is already occupied by different package bytes.")
+
+
+def compare_candidate_to_current(current: dict[str, Any] | None, version: str,
+                                 sequence: int, package_hash: str) -> str:
+    """Compare authenticated current identity, not just its numeric sequence.
+
+    Historical signed manifests used a small counter before the canonical
+    semantic-version mapping. Never interpret that counter as an older version.
+    """
+    if (not isinstance(version, str) or type(sequence) is not int or
+            sequence != release_sequence(version) or
+            not isinstance(package_hash, str) or not HEX_SHA_RE.fullmatch(package_hash)):
+        fail("Candidate release identity is malformed.")
+    if current is None:
+        return "newer"
+    current_version = current.get("version")
+    current_sequence = current.get("releaseSequence")
+    current_hash = current.get("packageSha256")
+    if (not isinstance(current_version, str) or type(current_sequence) is not int or
+            current_sequence <= 0 or not isinstance(current_hash, str) or
+            not HEX_SHA_RE.fullmatch(current_hash)):
+        fail("Authenticated current release identity is malformed.")
+    # Calculate the version's order independently of its historical counter.
+    current_version_order = release_sequence(current_version)
+    if sequence < current_version_order:
+        return "older"
+    if sequence == current_version_order:
+        if version != current_version or package_hash != current_hash:
+            fail("An authenticated release version is already occupied by different package bytes.")
+        # Preserve the original signed legacy manifest and do not manufacture a
+        # canonical ledger/source binding for historical bytes.
+        return "same" if sequence == current_sequence else "same-legacy"
+    if sequence <= current_sequence:
+        fail("A newer semantic version does not advance the authenticated release sequence.")
+    return "newer"
 
 
 def atomic_write_new(path: Path, data: bytes, mode: int = 0o644) -> None:
@@ -764,20 +799,16 @@ def publish_candidate(config: Config, metadata: dict[str, Any], header: dict[str
     enforce_release_state(
         load_release_state(config.state_file), new_version, new_sequence, new_package_hash
     )
-    if current is not None:
-        current_seq = current.get("releaseSequence", 0)
-        new_seq = payload.get("releaseSequence", 0)
-        if type(current_seq) is not int or type(new_seq) is not int:
-            fail("Existing or candidate release sequence is malformed.")
-        if new_seq < current_seq:
-            return "older-candidate-skipped"
-        if new_seq == current_seq:
-            if current.get("version") != payload.get("version") or current.get("packageSha256") != payload.get("packageSha256"):
-                fail("A release sequence is already occupied by different package bytes.")
-            http_verify_published(config.stable_dir, header["originalFileName"], package, manifest_path.read_bytes())
-            # Repair a missing ledger after a crash between manifest commit and state write.
+    decision = compare_candidate_to_current(current, new_version, new_sequence, new_package_hash)
+    if decision == "older":
+        return "older-candidate-skipped"
+    if decision in ("same", "same-legacy"):
+        http_verify_published(config.stable_dir, header["originalFileName"], package, manifest_path.read_bytes())
+        if decision == "same":
+            # Repair a missing ledger only for a canonical identity.
             write_release_state(config.state_file, payload, metadata)
             return "already-published"
+        return "already-published-legacy-sequence"
     package_path = config.stable_dir / header["originalFileName"]
     if package_path.exists():
         existing_hash = hashlib.sha256(package_path.read_bytes()).hexdigest()
@@ -819,29 +850,28 @@ def run_once(config: Config, vault: OciVaultCrypto | None = None) -> str:
         candidate_sequence,
         metadata["packageSha256"],
     )
-    if current is not None:
-        current_sequence = current.get("releaseSequence", 0)
-        if type(current_sequence) is not int:
-            fail("Existing stable manifest release sequence is malformed.")
-        if candidate_sequence < current_sequence:
-            return "older-candidate-skipped"
-        if candidate_sequence == current_sequence:
-            if current.get("version") != candidate_version or current.get("packageSha256") != metadata.get("packageSha256"):
-                fail("Release sequence is already occupied by a different candidate identity.")
-            package_name = metadata.get("packageFileName")
-            if not isinstance(package_name, str) or not PACKAGE_NAME_RE.fullmatch(package_name):
-                fail("Current candidate package filename is invalid.")
-            package_path = config.stable_dir / package_name
-            if not package_path.is_file():
-                fail("Stable manifest is current but its immutable package file is missing.")
-            package = package_path.read_bytes()
-            if len(package) != metadata.get("packageSize") or hashlib.sha256(package).hexdigest() != metadata.get("packageSha256"):
-                fail("Stable manifest is current but its local package bytes do not match candidate metadata.")
-            manifest_bytes = manifest_path.read_bytes()
-            http_verify_published(config.stable_dir, package_name, package, manifest_bytes)
+    decision = compare_candidate_to_current(
+        current, candidate_version, candidate_sequence, metadata["packageSha256"]
+    )
+    if decision == "older":
+        return "older-candidate-skipped"
+    if decision in ("same", "same-legacy"):
+        package_name = metadata.get("packageFileName")
+        if not isinstance(package_name, str) or not PACKAGE_NAME_RE.fullmatch(package_name):
+            fail("Current candidate package filename is invalid.")
+        package_path = config.stable_dir / package_name
+        if not package_path.is_file():
+            fail("Stable manifest is current but its immutable package file is missing.")
+        package = package_path.read_bytes()
+        if len(package) != metadata.get("packageSize") or hashlib.sha256(package).hexdigest() != metadata.get("packageSha256"):
+            fail("Stable manifest is current but its local package bytes do not match candidate metadata.")
+        manifest_bytes = manifest_path.read_bytes()
+        http_verify_published(config.stable_dir, package_name, package, manifest_bytes)
+        if decision == "same":
             # Rebuild a missing ledger only after exact local and public bytes verify.
             write_release_state(config.state_file, current, metadata)
             return "already-current"
+        return "already-current-legacy-sequence"
     if vault is None:
         fail("OCI Vault client is required for a new stable release.")
     encrypted = download_encrypted_package(package_artifact, metadata)
