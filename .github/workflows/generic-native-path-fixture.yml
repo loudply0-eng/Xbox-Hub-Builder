@@ -122,7 +122,7 @@ jobs:
             Check ([IO.File]::ReadAllText($old) -eq 'new') 'synthetic commit'
             Check ([IO.File]::ReadAllText($backup) -eq 'old') 'backup retained'
             Check ([IO.File]::ReadAllText((Join-Path $outside 'fixture.txt')) -eq 'outside') 'outside bytes unchanged'
-            if($count -ne 18){throw "unexpected count $count"}
+            if($count -ne 20){throw "unexpected count $count"}
             Write-Host "NATIVE_SYNTHETIC_ASSERTIONS=$count INSTALLS=0 PUBLICATIONS=0"
           } finally {
             # Only our random fixture, not system or installed files.
