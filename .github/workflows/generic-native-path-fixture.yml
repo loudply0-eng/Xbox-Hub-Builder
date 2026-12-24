@@ -1,0 +1,130 @@
+name: Generic native Windows path guard fixture
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+    paths: ['.github/workflows/generic-native-path-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qa/generic-native-path-fixture-20261224'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Native temporary fixture only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows) { throw 'Windows required' }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          using System.ComponentModel;
+          using Microsoft.Win32.SafeHandles;
+          public static class NativeFixture {
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+            static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+            static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+            public static SafeFileHandle HoldDirectory(string path) {
+              // GENERIC_READ, read/write sharing but no delete; backup semantics + open reparse point.
+              SafeFileHandle h=CreateFileW(path,0x80000000,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+              if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw new Win32Exception(e);}
+              return h;
+            }
+            public static string Final(SafeFileHandle h) {
+              StringBuilder b=new StringBuilder(32768);
+              uint n=GetFinalPathNameByHandleW(h,b,(uint)b.Capacity,0);
+              if(n==0 || n>=b.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+              string p=b.ToString();
+              if(!p.StartsWith(@"\\?\",StringComparison.Ordinal) || p.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase)) throw new IOException("Local DOS path required");
+              return p.Substring(4);
+            }
+          }
+          '@
+          $count=0
+          function Check([bool]$ok,[string]$label) {
+            if(-not $ok){throw "FAIL $label"}
+            $script:count++
+            Write-Host "PASS $label"
+          }
+          function Fails([scriptblock]$fn) {
+            try { & $fn | Out-Null; return $false } catch { return $true }
+          }
+          function Guard([string]$root,[string]$relative) {
+            if([IO.Path]::IsPathRooted($relative) -or $relative.Contains(':')) {throw 'absolute or ADS'}
+            $parts=$relative.Split([char[]]@('\','/'))
+            foreach($part in $parts) {
+              if($part -in @('','.','..') -or $part.EndsWith('.') -or $part.EndsWith(' ')){throw 'ambiguous segment'}
+            }
+            $path=$root
+            foreach($part in $parts){
+              $path=[IO.Path]::Combine($path,$part)
+              if(([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}
+            }
+            return $path
+          }
+          $root=Join-Path $env:RUNNER_TEMP ('native-fixture-'+[Guid]::NewGuid().ToString('N'))
+          [IO.Directory]::CreateDirectory($root)|Out-Null
+          try {
+            $base=Join-Path $root 'safe'
+            $outside=Join-Path $root 'outside'
+            [IO.Directory]::CreateDirectory($base)|Out-Null
+            [IO.Directory]::CreateDirectory($outside)|Out-Null
+            $data=Join-Path $base 'fixture.txt'
+            [IO.File]::WriteAllText($data,'original')
+            [IO.File]::WriteAllText((Join-Path $outside 'fixture.txt'),'outside')
+            Check ((Guard $root 'safe/fixture.txt') -eq $data) 'contained path'
+            Check (Fails { Guard $root '../outside/fixture.txt' }) 'parent traversal'
+            Check (Fails { Guard $root $data }) 'absolute path'
+            Check (Fails { Guard $root 'safe/fixture.txt:stream' }) 'alternate stream'
+            Check (Fails { Guard $root 'safe./fixture.txt' }) 'trailing dot'
+            $junction=Join-Path $root 'junction'
+            New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+            try {
+              Check (Fails { Guard $root 'junction/fixture.txt' }) 'junction ancestor rejected'
+              $direct=[IO.File]::OpenRead((Join-Path $junction 'fixture.txt'))
+              try {
+                Check ([string]::Equals([NativeFixture]::Final($direct.SafeFileHandle),(Join-Path $outside 'fixture.txt'),[StringComparison]::OrdinalIgnoreCase)) 'handle reveals junction target'
+              } finally { $direct.Dispose() }
+            } finally { [IO.Directory]::Delete($junction) }
+            $link=Join-Path $base 'symbolic.txt'
+            [IO.File]::CreateSymbolicLink($link,(Join-Path $outside 'fixture.txt'))|Out-Null
+            try { Check (Fails { Guard $root 'safe/symbolic.txt' }) 'leaf symlink rejected' }
+            finally { [IO.File]::Delete($link) }
+            $held=[NativeFixture]::HoldDirectory($base)
+            try {
+              Check ([string]::Equals([NativeFixture]::Final($held),$base,[StringComparison]::OrdinalIgnoreCase)) 'held directory final path'
+              Check (Fails { [IO.Directory]::Move($base,(Join-Path $root 'moved')) }) 'directory rename denied while held'
+              $stream=[IO.File]::Open($data,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+              try {
+                Check ([string]::Equals([NativeFixture]::Final($stream.SafeFileHandle),$data,[StringComparison]::OrdinalIgnoreCase)) 'held file final path'
+                Check (Fails { [IO.File]::WriteAllText($data,'changed') }) 'write denied while held'
+                Check (Fails { [IO.File]::Delete($data) }) 'delete denied while held'
+                Check (Fails { [IO.File]::Move($data,(Join-Path $base 'renamed.txt')) }) 'rename denied while held'
+                $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$true,1024,$true)
+                try {Check ($reader.ReadToEnd() -eq 'original') 'held bytes unchanged'} finally {$reader.Dispose()}
+              } finally {$stream.Dispose()}
+            } finally {$held.Dispose()}
+            # Separate transaction toy: handles intentionally released before moves.
+            # This does not prove race-safe integration, crash durability, or an installer.
+            $old=Join-Path $root 'old.txt';$stage=Join-Path $root 'stage.txt';$backup=Join-Path $root 'backup.txt'
+            [IO.File]::WriteAllText($old,'old');[IO.File]::WriteAllText($stage,'new')
+            [IO.File]::Move($old,$backup)
+            try { throw 'injected failure before second move' }
+            catch { [IO.File]::Move($backup,$old) }
+            Check ([IO.File]::ReadAllText($old) -eq 'old') 'rollback restores old bytes'
+            Check ([IO.File]::ReadAllText($stage) -eq 'new') 'rollback preserves stage'
+            [IO.File]::Move($old,$backup);[IO.File]::Move($stage,$old)
+            Check ([IO.File]::ReadAllText($old) -eq 'new') 'synthetic commit'
+            Check ([IO.File]::ReadAllText($backup) -eq 'old') 'backup retained'
+            Check ([IO.File]::ReadAllText((Join-Path $outside 'fixture.txt')) -eq 'outside') 'outside bytes unchanged'
+            if($count -ne 18){throw "unexpected count $count"}
+            Write-Host "NATIVE_SYNTHETIC_ASSERTIONS=$count INSTALLS=0 PUBLICATIONS=0"
+          } finally {
+            # Only our random fixture, not system or installed files.
+            [IO.Directory]::Delete($root,$true)
+          }
