@@ -1,0 +1,276 @@
+name: Xbox one-time encrypted Oracle QA retention
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed exact main workflow commit
+        required: true
+        type: string
+      expiry_epoch:
+        description: One-use ingress expiry (Unix epoch)
+        required: true
+        type: string
+      key_fingerprint:
+        description: One-use ED25519 public fingerprint
+        required: true
+        type: string
+      cert_sha256:
+        description: Fresh QA recipient public DER SHA256
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: xbox-qa-oneoff-ingress-20261226
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == 'loudply0-eng' && github.actor_id == '277810005' && github.triggering_actor == 'loudply0-eng' && github.run_attempt == 1 && github.sha == inputs.expected_commit && github.workflow_sha == github.sha
+    runs-on: windows-latest
+    timeout-minutes: 40
+    environment: xbox-qa-oneoff-ingress-20261226
+    steps:
+      - name: Validate immutable dispatch metadata before build
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          EXPIRY_EPOCH: ${{ inputs.expiry_epoch }}
+          KEY_FINGERPRINT: ${{ inputs.key_fingerprint }}
+          CERT_SHA256: ${{ inputs.cert_sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:EXPECTED_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_COMMIT -cne $env:GITHUB_SHA -or $env:EXPIRY_EPOCH -cnotmatch '^[0-9]{10}$' -or $env:KEY_FINGERPRINT -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or $env:CERT_SHA256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid dispatch pins.'}
+          $remaining=[long]$env:EXPIRY_EPOCH-[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          if($remaining -le 0 -or $remaining -gt 3600){throw 'Invalid ingress lifetime.'}
+      - name: Checkout exact reviewed public uploader source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: public-builder
+      - name: Checkout pinned QA-only private candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 844f584022f6f9350a6806b4ae1f742465e66028
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build original-shaped self-contained QA executable from source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne '844f584022f6f9350a6806b4ae1f742465e66028') { throw 'Private source pin mismatch.' }
+          $publish=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-publish'
+          $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-build.log'
+          & dotnet publish 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release --runtime win-x64 --self-contained true -p:OriginalProductionIntent=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false --output $publish *> $log
+          if($LASTEXITCODE -ne 0){
+            $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC|IL)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+            throw 'Private packaging-QA build failed; raw diagnostics suppressed.'
+          }
+          $exe=Join-Path $publish 'XboxHub.exe'
+          if(!(Test-Path -LiteralPath $exe -PathType Leaf) -or (Get-Item -LiteralPath $exe).Length -le 1MB){throw 'Self-contained candidate missing.'}
+          $files=@(Get-ChildItem -LiteralPath $publish -File | ForEach-Object Name)
+          if($files -notcontains 'XboxHub.exe' -or $files -contains 'XboxHub.ArabicPreview.exe' -or $files -contains 'XboxHub.Updater.exe'){throw 'Source-built app identity shape differs.'}
+          if([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne '0.1.13'){throw 'Original-shaped QA metadata differs.'}
+          Write-Host ('QA_CANDIDATE_EXE='+ (Get-Item -LiteralPath $exe).Length+'|'+(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant())
+      - name: Stage authenticated original helper only and validate candidate ZIP contract
+        id: qualified
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:QA_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'){throw 'Only hosted Windows QA runner.'}
+          $root=Join-Path $env:RUNNER_TEMP ('XboxOriginalContractQA-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          [IO.File]::WriteAllText((Join-Path $root '.xbox-offline-contract-qa.synthetic'),'original-0112-public-input-only',[Text.UTF8Encoding]::new($false))
+          $manifest=Join-Path $root 'manifest.json'
+          [IO.File]::WriteAllBytes($manifest,[Convert]::FromBase64String('eyJrZXlJZCI6Inhib3hodWItcnNhMzA3Mi05OTg2MzQ1MDg5Y2MxNTEzIiwicGF5bG9hZCI6ImV5SnpZMmhsYldGV1pYSnphVzl1SWpveExDSndjbTlrZFdOMFNXUWlPaUo0WW05NExXaDFZaTFtYjNJdGNHTWlMQ0pqYUdGdWJtVnNJam9pYzNSaFlteGxJaXdpZG1WeWMybHZiaUk2SWpBdU1TNHhNaUlzSW5KbGJHVmhjMlZUWlhGMVpXNWpaU0k2TkN3aWNHeGhkR1p2Y20waU9pSjNhVzVrYjNkeklpd2lZWEpqYUdsMFpXTjBkWEpsSWpvaWVEWTBJaXdpY0dGamEyRm5aVlZ5YkNJNkltaDBkSEJ6T2k4dmRYQmtZWFJsY3k1dFlXaHRiM1ZrWVd4cWRXOXlZVzU1TG5OMGIzSmxMM04wWVdKc1pTOVlZbTk0U0hWaUxUQXVNUzR4TWkxM2FXNHRlRFkwTG5wcGNDSXNJbkJoWTJ0aFoyVkdiM0p0WVhRaU9pSjZhWEFpTENKd1lXTnJZV2RsVTJsNlpTSTZPVGd4TkRrNU16WXNJbkJoWTJ0aFoyVlRhR0V5TlRZaU9pSXpORE0yT1dRM1pqUmlZemt4TlRFeU1qVTVPVGd5T0dRME9UQXhZMlkxTjJFelpXRTJaR1JtWm1Jd09USTFaalV3T1RFeFlUVTNZelEzTXpGak1XRXdJaXdpYldsdWFXMTFiVlZ3WkdGMFpYSldaWEp6YVc5dUlqb2lNQzR4TGpFeElpd2lkR2wwYkdVaU9pSllZbTk0SUVoMVlpQXdMakV1TVRJaUxDSmtZWFJsSWpvaU1qQXlOaTB4TWkweE1DSXNJbU5vWVc1blpYTWlPbHNpUVhWMGIyMWhkR2xqSUhWd1pHRjBaU0JqYUdWamEzTWdZMkZ1SUdKbElIUjFjbTVsWkNCdmJpQnZjaUJ2Wm1ZZ2FXNGdVMlYwZEdsdVozTXVJaXdpVFdGdWRXRnNJSFZ3WkdGMFpTQmphR1ZqYTNNZ2NtVnRZV2x1SUdGMllXbHNZV0pzWlM0aVhYMD0iLCJzaWduYXR1cmUiOiJMOWV5TWlJaXdRQnVNbnJYMnZCMVBYcGNDa2NLeldnVEhGVFJlbFhCZnFQRmNMN0R0MGhRK2F5Nkdja3lkRjdsUE15Q0tVVTlnemZRNSsxeUxsYTlCUExBTXUzcEVqZzlvZ1dHUjJaTHNZQ2NOdDROUy9jTkwxSW9uR2lJRVYrOFQ5UmFGOHAzQ0V3SXRFTkpNN29PRE9tSUljSzhsNmlqd2RGeCswWDBvcVFzeUpsdStyenRtZThkODZCd0lpdnpGWHlSTllnQkpvUzBkdG4weGU0bkQrZEJOYXhBaGdqSm1NVFU4WTVNNkQ1TTNsK1BKOHpTMnBUeHo2NzZYdXk0Yld5M1NaL1RDWng4ZTU0ZUllQ1RQN0s2Q3ZkbEpBazlMWTNrTjRSZGp2N002MjVEVzhDZHhsaEp4b1M2cnFlMitGQzdVWUVFZWQvcENjS1Q2M0p1YUtWbFVHdFJqejYvN1VjZXRidWNiTmVVTWt1ek1ab1N6NjVTVkNOd2ZBdG0xR1BrUndVc3NsakJqSDBTM0ZnRDFKaVpLWEFjb1FPOWdlbEtmWUFoREcyTm1mMmFWLzM4bDcxQUE5S0lVOXEvQ2UrcVRCU3B2WHJQMTY4aENub2t2VkVKeXJUN2dNRjgvZjR4eFY1a2dXeFg2cENuUEtpbTZyVHpqY1RPVGJ5ZiJ9'))
+          if((Get-Item -LiteralPath $manifest).Length -ne 1332 -or (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -ne '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647'){throw 'Pinned original manifest differs.'}
+          # Only exact immutable public release ZIP; no live feed lookup and no original key.
+          $original=Join-Path $root 'XboxHub-0.1.12-win-x64.zip'
+          Add-Type -AssemblyName System.Net.Http
+          $handler=[Net.Http.HttpClientHandler]::new();$handler.AllowAutoRedirect=$false;$handler.UseCookies=$false
+          $client=[Net.Http.HttpClient]::new($handler);$client.Timeout=[TimeSpan]::FromMinutes(3)
+          try{
+            $response=$client.GetAsync([Uri]'https://updates.mahmoudaljuorany.store/stable/XboxHub-0.1.12-win-x64.zip',[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            try {
+              if([int]$response.StatusCode -ne 200){throw 'Public original package HTTP refused.'}
+              if($null -ne $response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -ne 98149936){throw 'Original package length differs.'}
+              $src=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$dst=[IO.File]::Open($original,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+              try {
+                $buf=New-Object byte[] 1048576;$total=0L
+                while(($n=$src.Read($buf,0,$buf.Length)) -gt 0){$total+=$n;if($total -gt 98149936){throw 'Original package exceeded exact size.'};$dst.Write($buf,0,$n)}
+                if($total -ne 98149936){throw 'Original package incomplete.'}
+              }finally{$dst.Dispose();$src.Dispose()}
+            }finally{$response.Dispose()}
+          }finally{$client.Dispose()}
+          if((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash.ToLowerInvariant() -ne '34369d7f4bc915122599828d4901cf57a3ea6ddffb0925f50911a57c4731c1a0'){throw 'Original package digest differs.'}
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $stage=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-package-members'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $helper=Join-Path $stage 'XboxHub.Updater.exe'
+          $archive=[IO.Compression.ZipFile]::OpenRead($original)
+          try {
+            if($archive.Entries.Count -ne 2){throw 'Original archive layout differs.'}
+            $entry=@($archive.Entries | Where-Object FullName -CEQ 'XboxHub.Updater.exe')
+            if($entry.Count -ne 1 -or $entry[0].Length -ne 73561115){throw 'Original helper member differs.'}
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry[0],$helper,$false)
+          }finally{$archive.Dispose()}
+          if((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fa0907a8b703ed6afa5397d5168dd167f178abacbfa1a1d82782d57e90e9d966'){throw 'Original helper digest differs.'}
+          $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $null=& icacls.exe $helper /deny ('*'+$sid+':(X)')
+          if($LASTEXITCODE -ne 0){throw 'Original helper execute denial failed.'}
+          [IO.File]::SetAttributes($helper,[IO.FileAttributes]::ReadOnly)
+          $source=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-publish/XboxHub.exe'
+          $candidateSha=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          $app=Join-Path $stage 'XboxHub.exe';Copy-Item -LiteralPath $source -Destination $app
+          if((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $candidateSha){throw 'Candidate package member differs.'}
+          $candidate=Join-Path $root 'XboxHub-0.1.13-win-x64.zip'
+          $repeat=Join-Path $root 'XboxHub-0.1.13-canonical-repeat.zip'
+          $appBytes=(Get-Item -LiteralPath $app).Length
+          $canonicalStamp=[DateTimeOffset]::new(2026,1,1,0,0,0,[TimeSpan]::Zero)
+          function Pack-Canonical([string]$destination){
+            if(Test-Path -LiteralPath $destination){throw 'Canonical destination already exists.'}
+            $archive=[IO.Compression.ZipFile]::Open($destination,[IO.Compression.ZipArchiveMode]::Create)
+            try{
+              foreach($name in @('XboxHub.exe','XboxHub.Updater.exe')){
+                $entry=$archive.CreateEntry($name,[IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime=$canonicalStamp;$entry.ExternalAttributes=0
+                $srcStream=[IO.File]::OpenRead((Join-Path $stage $name));$dstStream=$entry.Open()
+                try{$srcStream.CopyTo($dstStream)}finally{$dstStream.Dispose();$srcStream.Dispose()}
+              }
+            }finally{$archive.Dispose()}
+          }
+          function Verify-Canonical([string]$path){
+            $zip=[IO.Compression.ZipFile]::OpenRead($path)
+            try{
+              if($zip.Entries.Count -ne 2 -or $zip.Entries[0].FullName -cne 'XboxHub.exe' -or $zip.Entries[1].FullName -cne 'XboxHub.Updater.exe'){throw 'Canonical exact order differs.'}
+              foreach($entry in $zip.Entries){
+                if($entry.LastWriteTime.Year -ne 2026 -or $entry.LastWriteTime.Month -ne 1 -or $entry.LastWriteTime.Day -ne 1 -or $entry.LastWriteTime.Hour -ne 0 -or $entry.LastWriteTime.Minute -ne 0 -or $entry.LastWriteTime.Second -ne 0 -or $entry.ExternalAttributes -ne 0){throw 'Canonical metadata differs.'}
+                $srcStream=$entry.Open()
+                try{$digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($srcStream)).ToLowerInvariant()}finally{$srcStream.Dispose()}
+                if($entry.FullName -ceq 'XboxHub.exe'){
+                  if($entry.Length -ne $appBytes -or $digest -cne $candidateSha){throw 'Canonical exact app member differs.'}
+                }else{
+                  if($entry.Length -ne 73561115 -or $digest -cne 'fa0907a8b703ed6afa5397d5168dd167f178abacbfa1a1d82782d57e90e9d966'){throw 'Canonical exact opaque helper differs.'}
+                }
+              }
+            }finally{$zip.Dispose()}
+          }
+          Pack-Canonical $candidate;Pack-Canonical $repeat
+          Verify-Canonical $candidate;Verify-Canonical $repeat
+          $candidatePackageSha=(Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($candidatePackageSha -cne (Get-FileHash -LiteralPath $repeat -Algorithm SHA256).Hash.ToLowerInvariant()){throw 'Independent canonical package digest mismatch.'}
+          & fc.exe /b $candidate $repeat | Out-Null
+          if($LASTEXITCODE -ne 0){throw 'Independent canonical pack bytes differ.'}
+          Write-Host ('QA_CANDIDATE_PACKAGE_BYTES='+ (Get-Item -LiteralPath $candidate).Length)
+          Write-Host ('QA_CANDIDATE_PACKAGE_SHA256='+$candidatePackageSha)
+          Write-Host ('QA_ORIGINAL_HELPER_SHA256='+ (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant())
+          Write-Host 'XBOX_PRODUCTION_INTENT_CANONICAL_TWO_PACK_BYTE_EQUAL'
+          # Test build flags explicitly refuse accidental live or non-offline original release.
+          $gateLog=Join-Path $env:RUNNER_TEMP 'XboxReleaseGateQA.log'
+          & dotnet msbuild 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' -t:RejectUnqualifiedOriginalLiveRelease -p:OriginalLiveRelease=true *> $gateLog
+          if($LASTEXITCODE -eq 0 -or -not(Select-String -LiteralPath $gateLog -Pattern 'Original live release blocked' -Quiet)){throw 'Live release build gate did not refuse.'}
+          & dotnet msbuild 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' -t:RejectUnqualifiedOriginalLiveRelease -p:OriginalReleaseCandidate=true *> $gateLog
+          if($LASTEXITCODE -eq 0 -or -not(Select-String -LiteralPath $gateLog -Pattern 'only for explicit offline qualification' -Quiet)){throw 'Offline qualification gate did not refuse.'}
+          & dotnet msbuild 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' -t:RejectUnqualifiedOriginalLiveRelease -p:OriginalProductionIntent=true -p:OriginalReleaseOfflineQa=true *> $gateLog
+          if($LASTEXITCODE -eq 0 -or -not(Select-String -LiteralPath $gateLog -Pattern 'must not contain preview/offline qualification compile flags' -Quiet)){throw 'Production intent mixed QA flags accepted.'}
+          Write-Host 'XBOX_PRODUCTION_INTENT_LIVE_AND_MIXED_QA_BUILD_GATES_REFUSED'
+          $testRoot=Join-Path $env:RUNNER_TEMP ('XboxReleaseOfflineQA-'+[guid]::NewGuid().ToString('N'))
+          $uiRoot=Join-Path $env:RUNNER_TEMP ('XboxReleaseUiQA-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $testRoot,$uiRoot | Out-Null
+          $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+          if($profiles.Count -ne 3 -or @($profiles|Where-Object {[string]$_.Enabled -ne 'True'}).Count -ne 0){throw 'Isolated runner firewall must be active.'}
+          foreach($member in @('XboxHub.exe','XboxHub.Updater.exe')){
+            $exePath=Join-Path $uiRoot ('App/'+$member)
+            foreach($direction in @('Inbound','Outbound')){
+              $name='XboxReleaseOfflineQA-'+[guid]::NewGuid().ToString('N')
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Action Block -Profile Any -Program $exePath -Enabled True -ErrorAction Stop | Out-Null
+              $rule=Get-NetFirewallRule -PolicyStore ActiveStore -Name $name -ErrorAction Stop
+              $filter=$rule|Get-NetFirewallApplicationFilter
+              if([string]$rule.Enabled -ne 'True' -or [string]$rule.Action -ne 'Block' -or [string]$rule.Direction -ne $direction -or [string]$rule.Profile -ne 'Any' -or [string]$filter.Program -ine $exePath){throw 'Offline release UI firewall isolation failed.'}
+            }
+          }
+          $env:XBOX_RELEASE_UI_FIREWALL_OK='1'
+          Write-Host 'XBOX_QA_ALL_APP_AND_HELPER_FIREWALL_RULES_EFFECTIVE'
+          $managed=(Resolve-Path 'private-source/src/XboxHub.Desktop/bin/Release/net10.0-windows/win-x64/XboxHub.dll').Path
+          $referenceDir=Join-Path $env:RUNNER_TEMP 'XboxReleaseCandidateManagedRef'
+          New-Item -ItemType Directory -Path $referenceDir | Out-Null
+          $assembly=Join-Path $referenceDir 'XboxHub.dll'
+          Copy-Item -LiteralPath $managed -Destination $assembly
+          if((Get-FileHash -LiteralPath $managed).Hash -cne (Get-FileHash -LiteralPath $assembly).Hash){throw 'Candidate managed reference differs.'}
+          $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalReleaseOfflineQA.log'
+          function Check-Exit($stage){
+            if($LASTEXITCODE -ne 0){
+              $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+              if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+              foreach($line in Get-Content -LiteralPath $log){
+                if($line -match '(?<leaf>[A-Za-z0-9._-]+\.cs)\((?<line>\d+),(?<col>\d+)\).*?error (?<code>CS\d{4})'){
+                  Write-Host ('Compile receipt: '+$Matches.leaf+':'+$Matches.line+':'+$Matches.col+' '+$Matches.code)
+                }
+              }
+              $labels=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'QA invariant failed: [a-zA-Z0-9 ,/-]+') | ForEach-Object Value | Sort-Object -Unique
+              if($labels){$labels|ForEach-Object{Write-Host $_}}
+              $types=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'(?<=Unhandled exception\. )System\.[A-Za-z0-9.]+Exception') | ForEach-Object Value | Sort-Object -Unique
+              if($types){Write-Host ('Exception types: '+($types -join ', '))}
+              $progress=Get-Content -LiteralPath $log | Where-Object {$_ -match '^QA_(CHECKPOINT=[A-Z_]+|PROGRESS=\d+)$'} | Select-Object -Last 4
+              if($progress){$progress | ForEach-Object {Write-Host $_}}
+              throw ('Private offline release qualification failed: '+$stage+'; raw diagnostics suppressed.')
+            }
+          }
+          $anchorDir=Join-Path $env:RUNNER_TEMP 'XboxNeverRunVersionAnchor'
+          & dotnet build 'private-source/qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj' --configuration Release --runtime win-x64 --self-contained false --output $anchorDir *> $log
+          Check-Exit 'never-run version anchor'
+          $anchor=Join-Path $anchorDir 'XboxHub.exe'
+          & dotnet build 'private-source/src/XboxHub.Updater/XboxHub.Updater.csproj' --configuration Release *> $log
+          Check-Exit 'recovered helper source compile only'
+          Write-Host 'XBOX_QA_RECOVERED_HELPER_COMPILED_NOT_EXECUTED'
+          & dotnet run --project 'private-source/qa/recovery-tests/OriginalReleaseOffline/OriginalReleaseOffline.csproj' --configuration Release "-p:QaAppAssemblyPath=$assembly" -- $manifest $original $testRoot $anchor $uiRoot $source *> $log
+          Check-Exit 'offline original signature and actual release candidate UI'
+          $result=Get-Content -LiteralPath $log
+          $result|Where-Object {$_ -match '^XBOX_PRODUCTION_INTENT_'}|ForEach-Object {Write-Host $_}
+          if($result -notcontains 'XBOX_PRODUCTION_INTENT_LAUNCH_CAPTURE_ASSERTIONS=64' -or $result -notcontains 'XBOX_PRODUCTION_INTENT_AUTHENTIC_HANDOFF_CAPTURE_NO_HELPER_PROCESS_NO_INSTALL_NO_SIGN_NO_PUBLICATION'){throw 'Expected offline qualification receipt not proven.'}
+          if((Get-Item -LiteralPath $candidate).Length -ne 92502438 -or (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -cne '23406a08a2929e25b24a63e912654a8615332268835df08abc293c2388b7bce5' -or (Get-Item -LiteralPath $source).Length -ne 64980414 -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne '168ed0a687b0d8941ffef5416697da224492c0252431dc33c9c8140ee152a26e'){throw 'Previously-qualified exact package/app pin mismatch; retention refused.'}
+          Write-Host 'XBOX_EXACT_PREVIOUSLY_QUALIFIED_CANONICAL_PACKAGE_PASS'
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('package='+$candidate) -Encoding utf8
+      - name: Validate exact uploader script and synthetic CMS toolchain without ingress secrets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $uploader=Join-Path $env:RUNNER_TEMP 'Hub-QA-Ingress-Windows.py'
+          & python -B -c "import pathlib,subprocess,sys; p=pathlib.Path(sys.argv[1]); p.touch(exist_ok=False); p.write_bytes(subprocess.check_output(['git','-C','public-builder','show','HEAD:tools/Hub-QA-Ingress-Windows.py']))" $uploader
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd3a3c82b954fcb675234908a7af5d00349fcd2be5c90eafdb7328098e7958f2b'){throw 'Exact reviewed uploader digest mismatch.'}
+          & python -B $uploader --selftest
+          if($LASTEXITCODE -ne 0){throw 'Synthetic CMS framing/toolchain selftest failed.'}
+      - name: Encrypt exact qualified package and one-use SSH transfer only
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          EXPIRY_EPOCH: ${{ inputs.expiry_epoch }}
+          KEY_FINGERPRINT: ${{ inputs.key_fingerprint }}
+          CERT_SHA256: ${{ inputs.cert_sha256 }}
+          EXACT_PACKAGE: ${{ steps.qualified.outputs.package }}
+          QA_INGRESS_SSH_PRIVATE_B64: ${{ secrets.XBOX_QA_20261226_0113_INGRESS_SSH }}
+          QA_INGRESS_PUBLIC_CERT_B64: ${{ secrets.XBOX_QA_20261226_0113_INGRESS_CERT }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $uploader=Join-Path $env:RUNNER_TEMP 'Hub-QA-Ingress-Windows.py'
+          if((Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd3a3c82b954fcb675234908a7af5d00349fcd2be5c90eafdb7328098e7958f2b'){throw 'Reviewed uploader digest mismatch.'}
+          if($env:EXPECTED_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_COMMIT -cne $env:GITHUB_SHA -or $env:EXPIRY_EPOCH -cnotmatch '^[0-9]{10}$' -or $env:KEY_FINGERPRINT -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or $env:CERT_SHA256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid dispatch pins.'}
+          & python -B $uploader --app xbox --package $env:EXACT_PACKAGE --size 92502438 --sha256 '23406a08a2929e25b24a63e912654a8615332268835df08abc293c2388b7bce5' --expires $env:EXPIRY_EPOCH --key-fingerprint $env:KEY_FINGERPRINT --cert-sha256 $env:CERT_SHA256 --expected-commit $env:EXPECTED_COMMIT
+          if($LASTEXITCODE -ne 0){throw 'Exact private QA retention was not confirmed.'}
+          Write-Host 'XBOX_EXACT_CANDIDATE_PRIVATE_RETENTION_RECEIPT_PASS_NO_ARTIFACT_NO_SIGN_NO_PUBLICATION'
