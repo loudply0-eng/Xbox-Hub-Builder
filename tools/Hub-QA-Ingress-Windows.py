@@ -41,7 +41,7 @@ def private_acl(path,dir=False):
 def tools():
     if os.name!="nt": fail("WINDOWS_REQUIRED")
     system=pathlib.Path(os.environ["SystemRoot"])/"System32"
-    openssl=pathlib.Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Git"/"usr"/"bin"/"openssl.exe"
+    openssl=pathlib.Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"OpenSSL"/"bin"/"openssl.exe"
     ssh=system/"OpenSSH"/"ssh.exe"; keygen=system/"OpenSSH"/"ssh-keygen.exe"
     for p in (openssl,ssh,keygen):
         if not p.is_file(): fail("PINNED_WINDOWS_TOOL_MISSING")
@@ -141,7 +141,7 @@ def selftest():
         call([openssl,"cms","-decrypt","-binary","-inform","DER","-in",cms,"-recip",cert,"-inkey",key,"-out",out])
         assert src.read_bytes()==out.read_bytes()
         n,h=make_frame(cms,frame);assert frame.read_bytes()==f"QA_UPLOAD_V1 {n} {h}\n".encode("ascii")+cms.read_bytes()
-    print("WINDOWS_GIT_OPENSSL_CMS_AES256GCM_BINARY_FRAME_SSH_KEY_ACL_HOST_PIN_SYNTHETIC_PASS")
+    print("WINDOWS_OPENSSL_CMS_AES256GCM_BINARY_FRAME_SSH_KEY_ACL_HOST_PIN_SYNTHETIC_PASS")
 def main():
     if sys.argv[1:]==["--selftest"]: selftest();return
     p=argparse.ArgumentParser()
