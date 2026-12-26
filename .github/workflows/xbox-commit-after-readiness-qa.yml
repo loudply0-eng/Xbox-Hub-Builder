@@ -1,0 +1,60 @@
+name: Xbox QA commit after synthetic readiness
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-commit-after-readiness-qa.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-commit-after-readiness-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout pinned QA-only private test source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 0072a3dbfe47658f1d9b5fb86c2bd6ee5ac1f83a
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile QA-only helper source and exercise coordinator
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:QA_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'){throw 'Only hosted Windows permitted.'}
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne '0072a3dbfe47658f1d9b5fb86c2bd6ee5ac1f83a') { throw 'Private source pin mismatch.' }
+          $log=Join-Path $env:RUNNER_TEMP 'XboxCommitReadinessQA.log'
+          function Check-Exit($stage){
+            if($LASTEXITCODE -ne 0){
+              $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+              if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+              throw ('Private QA step failed: '+$stage+'; raw diagnostics suppressed.')
+            }
+          }
+          & dotnet build private-source/src/XboxHub.Updater/XboxHub.Updater.csproj --configuration Release *> $log
+          Check-Exit 'candidate helper compile'
+          Write-Host 'XBOX_QA_CANDIDATE_HELPER_COMPILED_NOT_EXECUTED'
+          & dotnet run --project private-source/qa/recovery-tests/SignedPortableTransaction/SignedPortableTransaction.csproj --configuration Release *> $log
+          Check-Exit 'synthetic coordinator test'
+          $result=Get-Content -LiteralPath $log
+          foreach($marker in @('XBOX_QA_SIGNED_PORTABLE_TRANSACTION_ASSERTIONS=74','XBOX_QA_COMMIT_AFTER_READINESS_NO_PRUNE_UNKNOWN_REFUSED','XBOX_QA_SYNTHETIC_SIGNER_DUMMY_BYTES_NO_PROCESS_NO_ORIGINAL_HELPER_NO_PUBLICATION')){
+            if($result -notcontains $marker){throw 'Receipt assertion mismatch.'}
+          }
+          $result | Where-Object {$_ -match '^XBOX_QA_'} | ForEach-Object {Write-Host $_}
+          Remove-Item -LiteralPath $log
+          Write-Host 'No artifacts or packages uploaded.'
