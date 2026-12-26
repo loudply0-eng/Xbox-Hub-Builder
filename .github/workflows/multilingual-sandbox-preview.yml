@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: b80da1f1a14d5e577c550dbe0d19425b921db451
+          ref: 0786ec0e1def344cad3a71bb7e205793c2c98f94
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -39,21 +39,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = (git -C private-source rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $actual -ne 'b80da1f1a14d5e577c550dbe0d19425b921db451') { throw 'Private source pin mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '0786ec0e1def344cad3a71bb7e205793c2c98f94') { throw 'Private source pin mismatch.' }
           $fixture = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N'))
           $log = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N') + '.log')
           & dotnet run --project 'private-source/qa/recovery-tests/LocalizationUi/LocalizationUi.csproj' --configuration Release -p:UseAppHost=false -- $fixture *> $log
           if ($LASTEXITCODE -ne 0) {
             $codes = [regex]::Matches((Get-Content -LiteralPath $log -Raw), '\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
             if ($codes) { Write-Host ('Compile diagnostic codes: ' + ($codes -join ', ')) }
-            foreach ($label in @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference and expected empty library lock only','distinct preview title','preview auto check off','preview manual check off','preview install off','preview status in Arabic','original profile unchanged','portable preview never writes local profile','correct preview version','localized diagnostics button','translated settings heading','locale direction','locale preference persisted','translated preview status','accent persisted','accent brush applied','diagnostics detects changed bytes count','diagnostics detects missing updater','diagnostics source unchanged','English status updates immediately','Arabic status updates immediately','accent persisted after restart','only expected preview preferences and empty library lock')) {
+            foreach ($label in @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference and expected empty library lock only','distinct preview title','preview auto check off','preview manual check off','preview install off','preview status in Arabic','original profile unchanged','portable preview never writes local profile','correct preview version','localized diagnostics button','translated settings heading','locale direction','locale preference persisted','translated preview status','accent persisted','accent brush applied','diagnostics detects changed bytes count','diagnostics detects missing updater','diagnostics source unchanged','English status updates immediately','Arabic status updates immediately','accent persisted after restart','only expected preview preferences and empty library lock','default follows Windows','system theme follows current Windows preference','Arabic mode localized','localized light mode label','localized dark mode label','card text contrast','accent text contrast','hero accent contrast','accent button contrast','real window background follows mode','light mode persisted','light applied','dark persisted','dark applied','system theme persisted','follow Windows switches again','mode persisted after restart','restored light palette','invalid stored mode falls back to system','invalid mode uses current system palette')) {
               if (Select-String -LiteralPath $log -SimpleMatch ('QA assertion failed: ' + $label) -Quiet) { Write-Host ('Failed invariant: ' + $label) }
             }
             throw 'Isolated preview QA failed. Private raw diagnostics are not published.'
           }
-          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_PREVIEW_FEATURE_ASSERTIONS=107\s*$' -Quiet)) { throw 'Expected 107 UI, language, accent, diagnostics and isolation assertions not proven.' }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_PREVIEW_FEATURE_ASSERTIONS=205\s*$' -Quiet)) { throw 'Expected 205 UI, language, accent, appearance modes, contrast, diagnostics and isolation assertions not proven.' }
           if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_PREVIEW_NO_SHOW_NO_STABLE_FEED_NO_INSTALL_NO_PUBLICATION\s*$' -Quiet)) { throw 'Preview isolation completion marker absent.' }
-          Write-Host 'XBOX_PREVIEW_FEATURE_ASSERTIONS=107'
+          Write-Host 'XBOX_PREVIEW_FEATURE_ASSERTIONS=205'
           Write-Host 'XBOX_PREVIEW_NO_SHOW_NO_STABLE_FEED_NO_INSTALL_NO_PUBLICATION'
       - name: Build small framework-dependent Windows Sandbox package
         shell: pwsh
@@ -98,36 +98,36 @@ jobs:
           $cert = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.pem'
           @'
           -----BEGIN CERTIFICATE-----
-          MIIEPzCCAqegAwIBAgIUTRwyofob8HdmBJQ8hg4OJn1ETIEwDQYJKoZIhvcNAQEL
-          BQAwLzEtMCsGA1UEAwwkWGJveCBJc29sYXRlZCBRQSBUZW1wb3JhcnkgUmVjaXBp
-          ZW50MB4XDTI2MTIyNjA0MTY1MloXDTI2MTIyODA0MTY1MlowLzEtMCsGA1UEAwwk
-          WGJveCBJc29sYXRlZCBRQSBUZW1wb3JhcnkgUmVjaXBpZW50MIIBojANBgkqhkiG
-          9w0BAQEFAAOCAY8AMIIBigKCAYEAmMhWujWjRpuStYU7CkOjOFCi+CsXQOiPgE+/
-          FAqgDFJHR9Z+83hxwBw5pPMvhBGnJ5vwTDMiQBYuOPKELYKA3wMSCjauigkrnVAb
-          UTveGHJnTFTbGaQV+nu29XUIsDDvPIOUMckT/n3imHCsLzMh34kU4qY5HnsxPLY8
-          uUoqq5PZnJGi+UbbwrGkjTs/jbhReSkrzN8NmZ1+qAUMTtiG7HgTUgn6q1UWGbN1
-          ZyOdITwP2e84674pErU0VH1Kc8vtiA2Mk0GOhfTAsS+hqhJ2wFElrMTOSHsAUh5R
-          olHiaOvQpNZMz44zd70VW8bPeyOLyxZCevOXBG+QfgBrf6gM02M4fYaAp+HveaUR
-          VXFDoamr1qGD40Pf9cG3sQWRKqqdknubMUl2W95zeCAjAsqAlCGzZdpD9MFH2aDv
-          YwZ+semizURt6MZA1tMV+TA9PLAcNXcO8AFOMZJEhEzQHWPJB36ENgSjRiJOpEVg
-          6vxE3WU/+wjdRfQwc7nRjF4NHoi1AgMBAAGjUzBRMB0GA1UdDgQWBBQt238wf/ut
-          mqFLiP5qMg5sXxXqgTAfBgNVHSMEGDAWgBQt238wf/utmqFLiP5qMg5sXxXqgTAP
-          BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQANktLXgNTyd7bM7Sl9
-          fWqX9eNm3J3ypoJnlRhIaPUkIO2gOhZHs0NPAUJgi3/jQ0Ct9D3XQbhoRKoyZckS
-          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
+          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
           -----END CERTIFICATE-----
           '@ | Set-Content -LiteralPath $cert -Encoding ascii
           $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
           if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'Hosted Git OpenSSL is unavailable.' }
           $der = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.der'
           & $openssl x509 -in $cert -outform DER -out $der
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2fb0589f104602aa9f9146d3f9f8eb3a5373e4c55f7cf40aedba858f6b9f6244') { throw 'Temporary recipient certificate mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'bfc8d2424f054f8b7ed379e98d59a452fc96d346557368b23a18be5f7f363e10') { throw 'Temporary recipient certificate mismatch.' }
           $zip = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-V2-Sandbox.zip'
           $cms = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-V2-Sandbox.zip.cms'
           & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out $cms $cert
