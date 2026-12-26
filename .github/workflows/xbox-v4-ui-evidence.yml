@@ -1,0 +1,216 @@
+name: Xbox QA compiled UI screenshot evidence
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-v4-ui-evidence.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-v4-ui-evidence
+  cancel-in-progress: false
+jobs:
+  render:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout pinned private preview source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 541db23143b6aa328e3bb620024351567da6d91e
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Render actual compiled WPF settings and diagnostics, no host app shown
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne '541db23143b6aa328e3bb620024351567da6d91e') { throw 'Private source pin mismatch.' }
+          $harness=Join-Path $PWD 'screenshot-harness'
+          New-Item -ItemType Directory -Path $harness | Out-Null
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0-windows</TargetFramework>
+              <UseWPF>true</UseWPF>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+            </PropertyGroup>
+            <ItemGroup><ProjectReference Include="../private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj" /></ItemGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath (Join-Path $harness 'Screenshot.csproj') -Encoding utf8
+          @'
+          using System.Reflection;
+          using System.IO;
+          using System.Windows;
+          using System.Windows.Controls;
+          using System.Windows.Media;
+          using System.Windows.Media.Imaging;
+          using System.Windows.Threading;
+          using XboxHub.Desktop;
+          
+          static class Screens
+          {
+              static readonly Size Surface = new(1440, 1000);
+              static T Need<T>(MainWindow w,string n) where T:FrameworkElement => (T)(w.FindName(n) ?? throw new Exception("Missing required UI control."));
+              static void Invoke(MainWindow w,string n,params object[] args) => typeof(MainWindow).GetMethod(n,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(w,args);
+              static void Drain() => Dispatcher.CurrentDispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+              static void Layout(MainWindow w,FrameworkElement visual)
+              {
+                  w.ApplyTemplate(); visual.Measure(Surface); visual.Arrange(new Rect(Surface)); visual.UpdateLayout(); Drain();
+                  visual.Measure(Surface); visual.Arrange(new Rect(Surface)); visual.UpdateLayout();
+              }
+              static void Capture(MainWindow w,FrameworkElement visual,string file)
+              {
+                  Layout(w,visual);
+                  var target=new RenderTargetBitmap((int)Surface.Width,(int)Surface.Height,96,96,PixelFormats.Pbgra32);
+                  var composite=new DrawingVisual();
+                  using(var dc=composite.RenderOpen())
+                  {
+                      dc.DrawRectangle(w.Background,null,new Rect(Surface));
+                      dc.DrawRectangle(new VisualBrush(visual){Stretch=Stretch.Fill},null,new Rect(Surface));
+                  }
+                  target.Render(composite);
+                  var bytes=new byte[target.PixelWidth*target.PixelHeight*4]; target.CopyPixels(bytes,target.PixelWidth*4,0);
+                  var unique=new HashSet<uint>(); for(int i=0;i<bytes.Length;i+=4*13) unique.Add(BitConverter.ToUInt32(bytes,i));
+                  if(unique.Count<100) throw new Exception("Rendered visual unexpectedly blank.");
+                  var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(target));
+                  using var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write);encoder.Save(output);
+              }
+              [STAThread]
+              static int Main(string[] args)
+              {
+                  if(args.Length!=2) return 2;
+                  var fixture=Path.GetFullPath(args[0]);var output=Path.GetFullPath(args[1]);
+                  if(Directory.Exists(fixture)||Directory.Exists(output)) return 3;
+                  Directory.CreateDirectory(fixture);Directory.CreateDirectory(output);
+                  var portable=Path.Combine(fixture,"PortableQA");var install=Path.Combine(portable,"App");var data=Path.Combine(fixture,"SyntheticLocal");
+                  Directory.CreateDirectory(install);Directory.CreateDirectory(data);Directory.CreateDirectory(Path.Combine(portable,"ArabicPreviewData"));
+                  File.WriteAllText(Path.Combine(portable,"xboxhub-arabic-preview.portable"),"preview-only");
+                  var original=Path.Combine(data,"XboxHub");Directory.CreateDirectory(original);var sentinel=Path.Combine(original,"library.json");File.WriteAllText(sentinel,"ORIGINAL QA SENTINEL");
+                  var app=new App {ShutdownMode=ShutdownMode.OnExplicitShutdown};app.InitializeComponent();
+                  try
+                  {
+                      var serviceType=typeof(MainWindow).Assembly.GetType("XboxHub.Desktop.Services.StorageRootServices",true)!;
+                      var storage=serviceType.GetMethod("Open",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,new object[]{install,data})!;
+                      var ctor=typeof(MainWindow).GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{serviceType},null)!;
+                      var w=(MainWindow)ctor.Invoke(new[]{storage});
+                      w.Width=Surface.Width;w.Height=Surface.Height;
+                      var visual=(FrameworkElement)w.Content;
+                      try
+                      {
+                          Invoke(w,"MainWindow_Loaded",w,new RoutedEventArgs()); Drain();
+                    Invoke(w,"ShowPage","Settings");
+                          var modes=Need<ComboBox>(w,"AppearanceModeBox");var accents=Need<ComboBox>(w,"AppearanceAccentBox");var languages=Need<ComboBox>(w,"HubLanguagePicker");
+                          if(languages.Items.Count!=12||modes.Items.Count!=3||accents.Items.Count!=6) throw new Exception("Expected controls unavailable.");
+                          if(Need<Button>(w,"SettingsCheckUpdatesButton").IsEnabled||Need<Button>(w,"SettingsInstallUpdateButton").IsEnabled) throw new Exception("Preview update isolation not active.");
+                          var scroll=Need<Grid>(w,"SettingsPage").Children.OfType<ScrollViewer>().Single();
+                          modes.SelectedIndex=2;accents.SelectedIndex=0;
+                          Layout(w,visual);scroll.ScrollToHome();Drain();
+                          Capture(w,visual,Path.Combine(output,"01-xbox-arabic-dark-settings.png"));
+                          // Render the actual Settings view after using its real log diagnostics entrypoint.
+                          var log=Path.Combine(fixture,"synthetic-game.log");File.WriteAllText(log,"Synthetic game start\nMissing DLL test-runtime.dll\nVK_ERROR_DEVICE_LOST\n");
+                          Invoke(w,"AnalyzeSelectedGameLog",log);
+                          if(!Need<Button>(w,"HubGameLogCopyButton").IsEnabled) throw new Exception("Synthetic diagnostic failed.");
+                          Layout(w,visual);scroll.ScrollToEnd();Drain();
+                          Capture(w,visual,Path.Combine(output,"02-xbox-arabic-log-diagnostics.png"));
+                          languages.SelectedIndex=0;modes.SelectedIndex=1;accents.SelectedIndex=2;
+                          Layout(w,visual);scroll.ScrollToHome();Drain();
+                          Capture(w,visual,Path.Combine(output,"03-xbox-english-light-settings.png"));
+                          if(File.ReadAllText(sentinel)!="ORIGINAL QA SENTINEL"||Directory.GetFiles(original).Length!=1) throw new Exception("Original synthetic profile changed.");
+                          if(Directory.Exists(Path.Combine(data,"XboxHubArabicPreview"))) throw new Exception("Wrong preview root.");
+                          Console.WriteLine("XBOX_REAL_WPF_VISUALS=3");
+                          Console.WriteLine("XBOX_SCREENSHOT_SYNTHETIC_OFFLINE_NO_APP_SHOW_NO_INSTALL_NO_PUBLISH");
+                          return 0;
+                      }
+                      finally{w.Close();}
+                  }
+                  finally{app.Shutdown();}
+              }
+          }
+          '@ | Set-Content -LiteralPath (Join-Path $harness 'Program.cs') -Encoding utf8
+          $fixture=Join-Path $env:RUNNER_TEMP 'xbox-screenshot-fixture'
+          $images=Join-Path $env:RUNNER_TEMP 'xbox-screenshot-png'
+          $log=Join-Path $env:RUNNER_TEMP 'xbox-screenshot.log'
+          & dotnet run --project (Join-Path $harness 'Screenshot.csproj') --configuration Release -p:UseAppHost=false -- $fixture $images *> $log
+          if ($LASTEXITCODE -ne 0) {
+            $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if ($codes) { Write-Host ('Compile diagnostic codes: '+($codes -join ', ')) }
+            foreach($known in @('Rendered visual unexpectedly blank','Expected controls unavailable','Preview update isolation not active','Synthetic diagnostic failed','Original synthetic profile changed','Wrong preview root','Missing required UI control')) {
+              if (Select-String -LiteralPath $log -SimpleMatch $known -Quiet) { Write-Host ('Render invariant failure: '+$known) }
+            }
+            throw 'Screenshot render failed; private raw diagnostics suppressed.'
+          }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_REAL_WPF_VISUALS=3\s*$' -Quiet)) { throw 'Compiled UI marker absent.' }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_SCREENSHOT_SYNTHETIC_OFFLINE_NO_APP_SHOW_NO_INSTALL_NO_PUBLISH\s*$' -Quiet)) { throw 'Isolation marker absent.' }
+          $expected=@('01-xbox-arabic-dark-settings.png','02-xbox-arabic-log-diagnostics.png','03-xbox-english-light-settings.png')
+          $observed=@(Get-ChildItem -LiteralPath $images -File | ForEach-Object Name | Sort-Object)
+          if (Compare-Object $expected $observed) { throw 'Unexpected screenshot output.' }
+          foreach($name in $expected) {
+            $path=Join-Path $images $name
+            if((Get-Item -LiteralPath $path).Length -lt 10000) { throw 'Screenshot too small.' }
+            Write-Host ('SCREENSHOT_SHA256='+$name+'|'+(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())
+          }
+          Compress-Archive -LiteralPath ($expected | ForEach-Object {Join-Path $images $_}) -DestinationPath (Join-Path $env:RUNNER_TEMP 'Xbox-V4-Real-WPF-Screenshots.zip') -CompressionLevel Optimal
+          Write-Host 'XBOX_REAL_WPF_VISUALS=3'
+          Write-Host 'XBOX_SCREENSHOT_SYNTHETIC_OFFLINE_NO_APP_SHOW_NO_INSTALL_NO_PUBLISH'
+      - name: Encrypt only the three PNG screenshots for private delivery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $cert=Join-Path $env:RUNNER_TEMP 'screenshot-recipient.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIERTCCAq2gAwIBAgIUa7bV3VL6BPC99i6lppZddIW/UBcwDQYJKoZIhvcNAQEL
+          BQAwMjEwMC4GA1UEAwwnWGJveCBRQSBzY3JlZW5zaG90cyB0ZW1wb3JhcnkgcmVj
+          aXBpZW50MB4XDTI2MTIyNjA1NDkxNloXDTI2MTIyODA1NDkxNlowMjEwMC4GA1UE
+          AwwnWGJveCBRQSBzY3JlZW5zaG90cyB0ZW1wb3JhcnkgcmVjaXBpZW50MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3/D9iIxqL5fmz/yLpilt0+Hnvnwh
+          oa+7RYUSvhAzk8a4yjN0BghRjcC7FzGeJwFqKir/vUVjr40Dr0HSm411k0tWjcnK
+          JD6gBW8tixzgGZwFYK/Cncc0Nx+gHzio7FFVfVCclRM0N8IgsbSDdiqYg3nOBPWe
+          z0SRJzCjbSHRrDHDFDHPVKBZkTV9zDgD+HxV7feRiZXKFmVnjVB1pw4dQWoC5uoY
+          u7pQ6qheMbfxTcVxo1yw51cbWkTjNy954BolScKa6Z2H4WoMmEVGB0yH6E5RuLtj
+          vieEC4dnC/ntyuB9Z5c4bjMGD94V8vkTq+Z8wGKJJlynydp5PZXjDkHZ6ctKdOGq
+          iO8eHrFmPg9PAVoU0mUekOjU7/PUGoIa0wVgrj4neMD7lXuyy6165Lc4CQp0uHfk
+          EJhA9j3MxZAbg6jrNti+WKdwcMsz6Ssdi3mIb00ftCCYj4ZhAmTj5yuhzpbga6dw
+          6mLv2iUxu32lPZhqe/KIzUHxgbc8fcqp72Q5AgMBAAGjUzBRMB0GA1UdDgQWBBRe
+          x2AcateE+sRLgc7V+hcvXc3CIzAfBgNVHSMEGDAWgBRex2AcateE+sRLgc7V+hcv
+          Xc3CIzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAFs4xw49w0
+          pa/9nDaAM1vnA0zftmDZOyQd/YgMzaGKVP+D/eFBOrfj0B4ig1rlvGm2GVkDeiVo
+          8TvbyvzarWoj2tLqSceS8TbmVg8QtletYXkFk+/S2QiU6sTPr3NLKVjpgRiUsIMY
+          rsed7baiJbZFISdca/+Gp4PgagoC0dbBdG74n43cyF9vrsG/PeNQ/YcyiJiNGn9t
+          BKA0NdNolkxmFlC0GVYSH9ZK2/Zz7N/2kzn8tGka6nTVP7FNzwtzqtF+JJLHJTFk
+          9ydMKpKEUIl1hmXwRTX40g6X7fUhY7QDci57MFHCtpOyJLfuQzkJQJV7yVDc+vSx
+          8uKZKVJwOJLBmJL4TmYRccvIBa1yNKhKVLBI9FRgVMQkR2wTx3HfduGNzFQtn6TW
+          eo1rfoCJcMXAkGxkmoV7OYvqhTpJvlvKH6esxjq29FuzApzTXRctxfIQqubp7TAq
+          +B2qJZCbQwZE386CqK9wM++UPt2ZAf8X4Jox73Ose4eVWKcMmxzf3u0=
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $cert -Encoding ascii
+          $openssl='C:\Program Files\Git\usr\bin\openssl.exe'
+          if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'OpenSSL unavailable.' }
+          $der=Join-Path $env:RUNNER_TEMP 'screenshot-recipient.der'
+          & $openssl x509 -in $cert -outform DER -out $der
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne '0d4d726b7988aaa2299a737a3e4026a9501a33f77f791ff6cab5fa0def567b82') { throw 'Recipient certificate mismatch.' }
+          $zip=Join-Path $env:RUNNER_TEMP 'Xbox-V4-Real-WPF-Screenshots.zip'
+          $cms=Join-Path $env:RUNNER_TEMP 'Xbox-V4-Real-WPF-Screenshots.zip.cms'
+          & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out $cms $cert
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cms -PathType Leaf)) { throw 'Screenshot envelope failed; no upload.' }
+          Write-Host ('SCREENSHOT_ENVELOPE_SHA256='+(Get-FileHash -LiteralPath $cms -Algorithm SHA256).Hash.ToLowerInvariant())
+      - name: Upload encrypted screenshot evidence for one day only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xbox-v4-real-ui-screenshots-encrypted
+          path: ${{ runner.temp }}/Xbox-V4-Real-WPF-Screenshots.zip.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
