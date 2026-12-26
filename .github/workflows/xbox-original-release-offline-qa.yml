@@ -154,23 +154,7 @@ jobs:
               if($labels){$labels|ForEach-Object{Write-Host $_}}
               $types=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'(?<=Unhandled exception\. )System\.[A-Za-z0-9.]+Exception') | ForEach-Object Value | Sort-Object -Unique
               if($types){Write-Host ('Exception types: '+($types -join ', '))}
-              $progress=Get-Content -LiteralPath $log | Where-Object {$_ -match '^QA_(CHECKPOINT=[A-Z_]+|PROGRESS=\d+)
-            }
-          }
-          $anchorDir=Join-Path $env:RUNNER_TEMP 'XboxNeverRunVersionAnchor'
-          & dotnet build 'private-source/qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj' --configuration Release --runtime win-x64 --self-contained false --output $anchorDir *> $log
-          Check-Exit 'never-run version anchor'
-          $anchor=Join-Path $anchorDir 'XboxHub.exe'
-          & dotnet build 'private-source/src/XboxHub.Updater/XboxHub.Updater.csproj' --configuration Release *> $log
-          Check-Exit 'recovered helper source compile only'
-          Write-Host 'XBOX_QA_RECOVERED_HELPER_COMPILED_NOT_EXECUTED'
-          & dotnet run --project 'private-source/qa/recovery-tests/OriginalReleaseOffline/OriginalReleaseOffline.csproj' --configuration Release "-p:QaAppAssemblyPath=$assembly" -- $manifest $original $testRoot $anchor $uiRoot $source *> $log
-          Check-Exit 'offline original signature and actual release candidate UI'
-          $result=Get-Content -LiteralPath $log
-          $result|Where-Object {$_ -match '^XBOX_RELEASE_'}|ForEach-Object {Write-Host $_}
-          if($result -notcontains 'XBOX_RELEASE_OFFLINE_RETAINED_HANDOFF_ASSERTIONS=46' -or $result -notcontains 'XBOX_RELEASE_ORIGINAL_TRUST_OFFLINE_NO_KEY_NO_HELPER_PROCESS_NO_INSTALL_NO_PUBLICATION'){throw 'Expected offline qualification receipt not proven.'}
-          Write-Host 'No package or application payload uploaded because free storage has not been verified.'
-} | Select-Object -Last 4
+              $progress=Get-Content -LiteralPath $log | Where-Object {$_ -match '^QA_(CHECKPOINT=[A-Z_]+|PROGRESS=\d+)$'} | Select-Object -Last 4
               if($progress){$progress | ForEach-Object {Write-Host $_}}
               throw ('Private offline release qualification failed: '+$stage+'; raw diagnostics suppressed.')
             }
