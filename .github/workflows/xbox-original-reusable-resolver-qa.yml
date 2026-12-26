@@ -1,0 +1,69 @@
+name: Xbox reusable original storage resolver QA
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-original-reusable-resolver-qa.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-original-reusable-resolver-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout pinned QA-only private test source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: caaee3046d5f0562568d8e23157f175ccbd90fca
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile once and test actual WPF direct original-shaped storage
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:QA_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'){throw 'Only hosted Windows permitted.'}
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne 'caaee3046d5f0562568d8e23157f175ccbd90fca') { throw 'Private source pin mismatch.' }
+          $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalMutableStorageQA.log'
+          $compiled=Join-Path $env:RUNNER_TEMP ('XboxMutableCompile-'+[guid]::NewGuid().ToString('N'))
+          & dotnet build private-source/qa/recovery-tests/OriginalMutableStorageUi/OriginalMutableStorageUi.csproj --configuration Release --output $compiled *> $log
+          if($LASTEXITCODE -ne 0){
+            $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+            throw 'Private QA compile failed; raw diagnostics suppressed.'
+          }
+          foreach($mode in @('portable','legacy','portable-sparse','resolver')){
+            $fixture=Join-Path $env:RUNNER_TEMP ('XboxMutableStorageQA-'+[guid]::NewGuid().ToString('N'))
+            $app=Join-Path $fixture 'App'
+            New-Item -ItemType Directory -Path $app | Out-Null
+            Copy-Item -Path (Join-Path $compiled '*') -Destination $app -Recurse
+            & dotnet (Join-Path $app 'OriginalMutableStorageUi.dll') $mode *> $log
+            if($LASTEXITCODE -ne 0){
+              $label=[regex]::Match((Get-Content -LiteralPath $log -Raw),'QA invariant: [A-Za-z0-9 ,/\-]{1,120}')
+              if($label.Success){Write-Host $label.Value}
+              throw ('Private QA UI test failed: '+$mode+'; raw diagnostics suppressed.')
+            }
+            $result=Get-Content -LiteralPath $log
+            $result | Where-Object {$_ -match '^XBOX_ORIGINAL_MUTABLE_STORAGE_'} | ForEach-Object {Write-Host $_}
+            $requiredMode='XBOX_ORIGINAL_MUTABLE_STORAGE_QA_MODE='+$mode
+            $requiredCount=if($mode -eq 'portable-sparse'){'XBOX_ORIGINAL_MUTABLE_STORAGE_QA_ASSERTIONS=26'}elseif($mode -eq 'resolver'){'XBOX_ORIGINAL_MUTABLE_STORAGE_QA_ASSERTIONS=21'}else{'XBOX_ORIGINAL_MUTABLE_STORAGE_QA_ASSERTIONS=46'}
+            foreach($marker in @($requiredMode,$requiredCount,'XBOX_ORIGINAL_MUTABLE_STORAGE_SYNTHETIC_NO_NETWORK_NO_GAME_NO_HELPER_NO_PUBLICATION')){
+              if($result -notcontains $marker){throw 'Receipt assertion mismatch.'}
+            }
+          }
+          Remove-Item -LiteralPath $log
+          Write-Host 'No artifacts or packages uploaded.'
