@@ -253,7 +253,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $uploader=Join-Path $env:RUNNER_TEMP 'Hub-QA-Ingress-Windows.py'
           & python -B -c "import pathlib,subprocess,sys; p=pathlib.Path(sys.argv[1]); p.touch(exist_ok=False); p.write_bytes(subprocess.check_output(['git','-C','public-builder','show','HEAD:tools/Hub-QA-Ingress-Windows.py']))" $uploader
-          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd3a3c82b954fcb675234908a7af5d00349fcd2be5c90eafdb7328098e7958f2b'){throw 'Exact reviewed uploader digest mismatch.'}
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne '333f403c66040c3389cb8b0ae28d4a9105264ed7aaa8478aba4d00924cedbe4c'){throw 'Exact reviewed uploader digest mismatch.'}
           & python -B $uploader --selftest
           if($LASTEXITCODE -ne 0){throw 'Synthetic CMS framing/toolchain selftest failed.'}
       - name: Encrypt exact qualified package and one-use SSH transfer only
@@ -269,7 +269,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $uploader=Join-Path $env:RUNNER_TEMP 'Hub-QA-Ingress-Windows.py'
-          if((Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd3a3c82b954fcb675234908a7af5d00349fcd2be5c90eafdb7328098e7958f2b'){throw 'Reviewed uploader digest mismatch.'}
+          if((Get-FileHash -LiteralPath $uploader -Algorithm SHA256).Hash.ToLowerInvariant() -cne '333f403c66040c3389cb8b0ae28d4a9105264ed7aaa8478aba4d00924cedbe4c'){throw 'Reviewed uploader digest mismatch.'}
           if($env:EXPECTED_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_COMMIT -cne $env:GITHUB_SHA -or $env:EXPIRY_EPOCH -cnotmatch '^[0-9]{10}$' -or $env:KEY_FINGERPRINT -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or $env:CERT_SHA256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid dispatch pins.'}
           & python -B $uploader --app xbox --package $env:EXACT_PACKAGE --size 92502438 --sha256 '23406a08a2929e25b24a63e912654a8615332268835df08abc293c2388b7bce5' --expires $env:EXPIRY_EPOCH --key-fingerprint $env:KEY_FINGERPRINT --cert-sha256 $env:CERT_SHA256 --expected-commit $env:EXPECTED_COMMIT
           if($LASTEXITCODE -ne 0){throw 'Exact private QA retention was not confirmed.'}
