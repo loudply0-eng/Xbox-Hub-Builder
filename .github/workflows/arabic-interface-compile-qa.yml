@@ -1,0 +1,57 @@
+name: Xbox Arabic interface compile-only QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_compile_only:
+        description: "Validate pinned private QA source; no package, signing, or release"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xbox-localization-compile-only
+  cancel-in-progress: false
+
+jobs:
+  compile:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng' && inputs.confirm_compile_only == true
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the approved immutable private QA revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: f1ad8e69c1552a1e1386a1be24c1d1d11c908162
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          path: private-source
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify exact reviewed source and compile desktop and updater
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = 'f1ad8e69c1552a1e1386a1be24c1d1d11c908162'
+          $actual = (git -C private-source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Private source pin mismatch.' }
+          $projects = @('src/XboxHub.Desktop/XboxHub.Desktop.csproj', 'src/XboxHub.Updater/XboxHub.Updater.csproj')
+          foreach ($project in $projects) {
+            $log = Join-Path $env:RUNNER_TEMP ('xboxqa-' + [Guid]::NewGuid().ToString('N') + '.log')
+            & dotnet build (Join-Path 'private-source' $project) --configuration Release -p:UseAppHost=false --verbosity quiet *> $log
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { throw 'Compile failed; private diagnostics intentionally not printed to the public log.' }
+            Write-Host 'Pinned project compiled successfully.'
+          }
+      - name: Report compile-only completion
+        shell: pwsh
+        run: Write-Host 'Compile-only QA complete. No application launch, package upload, signing, publication, or stable channel activation.'
