@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: 209938f9729e9eb137afaa6eb6e83ce482b43d76
+          ref: b80da1f1a14d5e577c550dbe0d19425b921db451
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -39,7 +39,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = (git -C private-source rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $actual -ne '209938f9729e9eb137afaa6eb6e83ce482b43d76') { throw 'Private source pin mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or $actual -ne 'b80da1f1a14d5e577c550dbe0d19425b921db451') { throw 'Private source pin mismatch.' }
           $fixture = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N'))
           $log = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N') + '.log')
           & dotnet run --project 'private-source/qa/recovery-tests/LocalizationUi/LocalizationUi.csproj' --configuration Release -p:UseAppHost=false -- $fixture *> $log
