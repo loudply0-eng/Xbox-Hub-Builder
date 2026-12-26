@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: 541b158c06a25b5f4fdb13ffbbb25976192dd731
+          ref: 3aab0e983cd05dc4ea6bdedbbe177d4dac941d04
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $actual=(git -C private-source rev-parse HEAD).Trim()
-          if($LASTEXITCODE -ne 0 -or $actual -cne '541b158c06a25b5f4fdb13ffbbb25976192dd731') { throw 'Private source pin mismatch.' }
+          if($LASTEXITCODE -ne 0 -or $actual -cne '3aab0e983cd05dc4ea6bdedbbe177d4dac941d04') { throw 'Private source pin mismatch.' }
           $publish=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-publish'
           $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-build.log'
           & dotnet publish 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release --runtime win-x64 --self-contained true -p:OriginalReleaseCandidate=true -p:OriginalReleaseOfflineQa=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false --output $publish *> $log
@@ -134,12 +134,22 @@ jobs:
           }
           $env:XBOX_RELEASE_UI_FIREWALL_OK='1'
           Write-Host 'XBOX_QA_ALL_APP_AND_HELPER_FIREWALL_RULES_EFFECTIVE'
-          $assembly=(Resolve-Path 'private-source/src/XboxHub.Desktop/bin/Release/net10.0-windows/win-x64/XboxHub.dll').Path
+          $managed=(Resolve-Path 'private-source/src/XboxHub.Desktop/bin/Release/net10.0-windows/win-x64/XboxHub.dll').Path
+          $referenceDir=Join-Path $env:RUNNER_TEMP 'XboxReleaseCandidateManagedRef'
+          New-Item -ItemType Directory -Path $referenceDir | Out-Null
+          $assembly=Join-Path $referenceDir 'XboxHub.dll'
+          Copy-Item -LiteralPath $managed -Destination $assembly
+          if((Get-FileHash -LiteralPath $managed).Hash -cne (Get-FileHash -LiteralPath $assembly).Hash){throw 'Candidate managed reference differs.'}
           $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalReleaseOfflineQA.log'
           function Check-Exit($stage){
             if($LASTEXITCODE -ne 0){
               $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
               if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+              foreach($line in Get-Content -LiteralPath $log){
+                if($line -match '(?<leaf>[A-Za-z0-9._-]+\.cs)\((?<line>\d+),(?<col>\d+)\).*?error (?<code>CS\d{4})'){
+                  Write-Host ('Compile receipt: '+$Matches.leaf+':'+$Matches.line+':'+$Matches.col+' '+$Matches.code)
+                }
+              }
               $labels=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'QA invariant failed: [a-zA-Z0-9 ,/-]+') | ForEach-Object Value | Sort-Object -Unique
               if($labels){$labels|ForEach-Object{Write-Host $_}}
               $types=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'(?<=Unhandled exception\. )System\.[A-Za-z0-9.]+Exception') | ForEach-Object Value | Sort-Object -Unique
@@ -148,7 +158,7 @@ jobs:
             }
           }
           $anchorDir=Join-Path $env:RUNNER_TEMP 'XboxNeverRunVersionAnchor'
-          & dotnet build 'private-source/qa/recovery-tests/OriginalReleaseOffline/VersionAnchor/VersionAnchor.csproj' --configuration Release --runtime win-x64 --self-contained false --output $anchorDir *> $log
+          & dotnet build 'private-source/qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj' --configuration Release --runtime win-x64 --self-contained false --output $anchorDir *> $log
           Check-Exit 'never-run version anchor'
           $anchor=Join-Path $anchorDir 'XboxHub.exe'
           & dotnet build 'private-source/src/XboxHub.Updater/XboxHub.Updater.csproj' --configuration Release *> $log
