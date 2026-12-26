@@ -1,0 +1,59 @@
+name: Xbox Arabic interface STA QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/arabic-interface-ui-qa.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xbox-localization-sta-qa
+  cancel-in-progress: false
+
+jobs:
+  ui-test:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout approved immutable private QA source and fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 1aed0b335d8e6310de85a120710d87d3dac9103d
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Exercise the actual WPF language selector using temporary isolated data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git -C private-source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '1aed0b335d8e6310de85a120710d87d3dac9103d') { throw 'Private source pin mismatch.' }
+          $fixture = Join-Path $env:RUNNER_TEMP ('xbox-locale-' + [Guid]::NewGuid().ToString('N'))
+          $log = Join-Path $env:RUNNER_TEMP ('xbox-locale-' + [Guid]::NewGuid().ToString('N') + '.log')
+          $project = 'private-source/qa/recovery-tests/LocalizationUi/LocalizationUi.csproj'
+          & dotnet run --project $project --configuration Release -p:UseAppHost=false -- $fixture *> $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $safeCodes = [regex]::Matches((Get-Content -LiteralPath $log -Raw), '\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if ($safeCodes) { Write-Host ('Compiler diagnostic codes only: ' + ($safeCodes -join ', ')) }
+            $safeInvariants = @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference only')
+            foreach ($label in $safeInvariants) { if (Select-String -LiteralPath $log -SimpleMatch ('QA assertion failed: ' + $label) -Quiet) { Write-Host ('Failed invariant: ' + $label) } }
+            if (Select-String -LiteralPath $log -SimpleMatch 'System.Windows.Markup.XamlParseException' -Quiet) { Write-Host 'WPF XAML initialization failed.' }
+            throw 'Private UI QA failed; raw private log is not published.'
+          }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_LOCALIZATION_UI_ASSERTIONS=32\s*$' -Quiet)) { throw 'Expected 32 assertions not proven.' }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_LOCALIZATION_UI_NO_SHOW_NO_NETWORK_NO_INSTALL_NO_PUBLICATION\s*$' -Quiet)) { throw 'Fixture completion marker absent.' }
+          Write-Host 'XBOX_LOCALIZATION_UI_ASSERTIONS=32'
+          Write-Host 'XBOX_LOCALIZATION_UI_NO_SHOW_NO_NETWORK_NO_INSTALL_NO_PUBLICATION'
