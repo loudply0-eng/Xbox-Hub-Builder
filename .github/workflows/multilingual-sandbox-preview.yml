@@ -98,36 +98,36 @@ jobs:
           $cert = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.pem'
           @'
           -----BEGIN CERTIFICATE-----
-          MIIEQTCCAqmgAwIBAgIUU/x+olfMvAQ8PX96/cR2TN6c/w8wDQYJKoZIhvcNAQEL
-          BQAwMDEuMCwGA1UEAwwlWGJveCBBcmFiaWMgUHJldmlldyBRQSBUcmFuc3BvcnQg
-          T25seTAeFw0yNjEyMjYwMzQ3NTRaFw0yNzAxMDIwMzQ3NTRaMDAxLjAsBgNVBAMM
-          JVhib3ggQXJhYmljIFByZXZpZXcgUUEgVHJhbnNwb3J0IE9ubHkwggGiMA0GCSqG
-          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQC5x67+zODnf3Qi/PMONswdRmJepf7J/XeZ
-          fmrkeip6xiI8se7t/2W4H1HrY3WFuj+bZBtf2PC3FEXT8iODt0tlkcLWK5m+0TXz
-          tfzg5s38gSzAedpj/E7GgmEu4tg5/g+GyEr/bdK2hMfdvVZ/4Ad7/NJ9GTKHpWJP
-          Y/LByds7aJR3LU/2f1Hek4g/5g9jMympQLtJe6vLNF14mLnkmU6qiSKhYj0gX8l7
-          JKq9R3j4ar61IGqHB9wgOnDVhsY3PyYakmgb3S2iiIuzQmZveGSDLe2iwWNRzGbP
-          Y8AVdnznG2rFz8groj/L+GEANZi+kPGleubymtgVbyW/kOHfCttHnHgZncZSHqKX
-          bF+dNDIXCutJIGRFQe0DtffNKnlehSKsKYGR4dewb6TW3urVSQO5UgPc7AN/6NzH
-          hzIiL650y251dC32MXbV9QT0LgxH5pBpQ/V1p3fWB+k5XPmrYGeq4P5yyKzpijH8
-          N4G+f2xUxI+YGKbka5XnpQ3Wi3T0nacCAwEAAaNTMFEwHQYDVR0OBBYEFFnM0aYk
-          +gjwQ/REVqgs+UOkRgRZMB8GA1UdIwQYMBaAFFnM0aYk+gjwQ/REVqgs+UOkRgRZ
-          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAK/pyfRN/tZN9Qn2
-          Bf+0uHUEyqY9oqjVHmmIv612B5gBsNn4eFT2SXT9Rg1rSjW3zlkHgEZwtWciYPeF
-          WHPdjy/cN/wNBh+igR1XLClBQvcQFvWUQ0sKgG0w6hI+VfzkvNYySUT9xXb4Twok
-          SqmWZiQuUmajLPAxxY30AAZZkvI+jZYwIzr7DBvQn9ANfzxEojRDmLSA/IUpUE44
-          UF9r7R6t+SD9PZnzKasQ3tgINjGpVpc8K7sIZpLUlEjsNTeKZoraQDxs6j2pV0/Y
-          p3T0OW9RtKkpKB7JA9qME2gxBcrHpSSVI5YQopWp2AI6KiYLg4rWZPzxR26ITg3X
-          RJT6H9n1/Iist7MghRh0u24fS+wxAXMPSHycfo6zxbCVoh/66tohot0nkHIFdcvR
-          T8BTzh1dvbOcdxlaHQEdCa2UoBS67Wl1XDAsmpJlEEgUt794zScbER2eYrd56+3o
-          pUcq6bqZQfTkRC6u6DXEgsDxNXGhaXWavR9F91Xc0+DLA/CcUQ==
+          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
           -----END CERTIFICATE-----
           '@ | Set-Content -LiteralPath $cert -Encoding ascii
           $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
           if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'Hosted Git OpenSSL is unavailable.' }
           $der = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.der'
           & $openssl x509 -in $cert -outform DER -out $der
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e0711fe188b63b48131a741ad499c4c4c094757bcdee47f0d72fbb6cc9ddfc1d') { throw 'Temporary recipient certificate mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2fb0589f104602aa9f9146d3f9f8eb3a5373e4c55f7cf40aedba858f6b9f6244') { throw 'Temporary recipient certificate mismatch.' }
           $zip = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-V2-Sandbox.zip'
           $cms = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-V2-Sandbox.zip.cms'
           & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out $cms $cert
