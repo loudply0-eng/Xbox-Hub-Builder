@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: 1aed0b335d8e6310de85a120710d87d3dac9103d
+          ref: 1d1cfb79308e9206b117304e1f63b258a9054b0e
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -39,7 +39,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = (git -C private-source rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $actual -ne '1aed0b335d8e6310de85a120710d87d3dac9103d') { throw 'Private source pin mismatch.' }
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '1d1cfb79308e9206b117304e1f63b258a9054b0e') { throw 'Private source pin mismatch.' }
           $fixture = Join-Path $env:RUNNER_TEMP ('xbox-locale-' + [Guid]::NewGuid().ToString('N'))
           $log = Join-Path $env:RUNNER_TEMP ('xbox-locale-' + [Guid]::NewGuid().ToString('N') + '.log')
           $project = 'private-source/qa/recovery-tests/LocalizationUi/LocalizationUi.csproj'
@@ -48,7 +48,7 @@ jobs:
           if ($code -ne 0) {
             $safeCodes = [regex]::Matches((Get-Content -LiteralPath $log -Raw), '\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
             if ($safeCodes) { Write-Host ('Compiler diagnostic codes only: ' + ($safeCodes -join ', ')) }
-            $safeInvariants = @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference only')
+            $safeInvariants = @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference and expected empty library lock only')
             foreach ($label in $safeInvariants) { if (Select-String -LiteralPath $log -SimpleMatch ('QA assertion failed: ' + $label) -Quiet) { Write-Host ('Failed invariant: ' + $label) } }
             if (Select-String -LiteralPath $log -SimpleMatch 'System.Windows.Markup.XamlParseException' -Quiet) { Write-Host 'WPF XAML initialization failed.' }
             throw 'Private UI QA failed; raw private log is not published.'
