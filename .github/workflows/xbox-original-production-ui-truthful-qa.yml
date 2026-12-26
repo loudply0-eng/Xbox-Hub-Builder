@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: 12072a1288769ef35bb137fbfcfaa6d7eeb12459
+          ref: 08b7f6cec6cded4ae8da96aa6acadaaec798850d
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $actual=(git -C private-source rev-parse HEAD).Trim()
-          if($LASTEXITCODE -ne 0 -or $actual -cne '12072a1288769ef35bb137fbfcfaa6d7eeb12459') { throw 'Private source pin mismatch.' }
+          if($LASTEXITCODE -ne 0 -or $actual -cne '08b7f6cec6cded4ae8da96aa6acadaaec798850d') { throw 'Private source pin mismatch.' }
           $publish=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-publish'
           $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-build.log'
           & dotnet publish 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release --runtime win-x64 --self-contained true -p:OriginalProductionIntent=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false --output $publish *> $log
