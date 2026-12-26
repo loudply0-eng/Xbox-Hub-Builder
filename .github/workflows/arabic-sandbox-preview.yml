@@ -1,0 +1,141 @@
+name: Xbox Arabic Sandbox preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/arabic-sandbox-preview.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xbox-arabic-sandbox-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout pinned private preview source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 59ea571a5abf56fb510d6577ef7184ba6776d3f4
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify isolated Arabic-first portable preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git -C private-source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '59ea571a5abf56fb510d6577ef7184ba6776d3f4') { throw 'Private source pin mismatch.' }
+          $fixture = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N'))
+          $log = Join-Path $env:RUNNER_TEMP ('xb-preview-' + [Guid]::NewGuid().ToString('N') + '.log')
+          & dotnet run --project 'private-source/qa/recovery-tests/LocalizationUi/LocalizationUi.csproj' --configuration Release -p:UseAppHost=false -- $fixture *> $log
+          if ($LASTEXITCODE -ne 0) {
+            $codes = [regex]::Matches((Get-Content -LiteralPath $log -Raw), '\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if ($codes) { Write-Host ('Compile diagnostic codes: ' + ($codes -join ', ')) }
+            foreach ($label in @('flow-direction','selector','localized-page-title','localized-update-button','localized-auto-update-checkbox','Arabic persisted','English persisted','non-language preferences preserved','language preference and expected empty library lock only','distinct preview title','preview auto check off','preview manual check off','preview install off','preview status in Arabic','original profile unchanged','portable preview never writes local profile')) {
+              if (Select-String -LiteralPath $log -SimpleMatch ('QA assertion failed: ' + $label) -Quiet) { Write-Host ('Failed invariant: ' + $label) }
+            }
+            throw 'Isolated preview QA failed. Private raw diagnostics are not published.'
+          }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_PREVIEW_ISOLATION_ASSERTIONS=39\s*$' -Quiet)) { throw 'Expected 39 UI and isolation assertions not proven.' }
+          if (-not (Select-String -LiteralPath $log -Pattern '^XBOX_PREVIEW_NO_SHOW_NO_STABLE_FEED_NO_INSTALL_NO_PUBLICATION\s*$' -Quiet)) { throw 'Preview isolation completion marker absent.' }
+          Write-Host 'XBOX_PREVIEW_ISOLATION_ASSERTIONS=39'
+          Write-Host 'XBOX_PREVIEW_NO_SHOW_NO_STABLE_FEED_NO_INSTALL_NO_PUBLICATION'
+      - name: Build standalone Windows x64 Sandbox package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publish = Join-Path $env:RUNNER_TEMP 'xb-preview-publish'
+          $log = Join-Path $env:RUNNER_TEMP 'xb-preview-publish.log'
+          & dotnet publish 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false --output $publish --verbosity quiet *> $log
+          if ($LASTEXITCODE -ne 0) {
+            $codes = [regex]::Matches((Get-Content -LiteralPath $log -Raw), '\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if ($codes) { Write-Host ('Publish diagnostic codes: ' + ($codes -join ', ')) }
+            throw 'Private publish failed; raw diagnostics suppressed.'
+          }
+          $exe = Join-Path $publish 'XboxHub.ArabicPreview.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Preview executable missing.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-Sandbox.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $exe, 'App/XboxHub.ArabicPreview.exe', [System.IO.Compression.CompressionLevel]::NoCompression)
+            $marker = $archive.CreateEntry('xboxhub-arabic-preview.portable')
+            $writer = [IO.StreamWriter]::new($marker.Open())
+            try { $writer.Write('preview-only') } finally { $writer.Dispose() }
+            [void]$archive.CreateEntry('ArabicPreviewData/')
+          } finally { $archive.Dispose() }
+          $check = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $names = @($check.Entries.FullName | Sort-Object)
+            $expected = @('App/XboxHub.ArabicPreview.exe','ArabicPreviewData/','xboxhub-arabic-preview.portable' | Sort-Object)
+            if (Compare-Object $names $expected) { throw 'Unexpected Sandbox archive entry.' }
+          } finally { $check.Dispose() }
+          Write-Host ('PREVIEW_EXE_SHA256=' + (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant())
+          Write-Host ('PREVIEW_ZIP_SHA256=' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())
+          Write-Host ('PREVIEW_ZIP_BYTES=' + (Get-Item -LiteralPath $zip).Length)
+      - name: Encrypt package to the temporary QA recipient, never upload plaintext
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEQTCCAqmgAwIBAgIUU/x+olfMvAQ8PX96/cR2TN6c/w8wDQYJKoZIhvcNAQEL
+          BQAwMDEuMCwGA1UEAwwlWGJveCBBcmFiaWMgUHJldmlldyBRQSBUcmFuc3BvcnQg
+          T25seTAeFw0yNjEyMjYwMzQ3NTRaFw0yNzAxMDIwMzQ3NTRaMDAxLjAsBgNVBAMM
+          JVhib3ggQXJhYmljIFByZXZpZXcgUUEgVHJhbnNwb3J0IE9ubHkwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQC5x67+zODnf3Qi/PMONswdRmJepf7J/XeZ
+          fmrkeip6xiI8se7t/2W4H1HrY3WFuj+bZBtf2PC3FEXT8iODt0tlkcLWK5m+0TXz
+          tfzg5s38gSzAedpj/E7GgmEu4tg5/g+GyEr/bdK2hMfdvVZ/4Ad7/NJ9GTKHpWJP
+          Y/LByds7aJR3LU/2f1Hek4g/5g9jMympQLtJe6vLNF14mLnkmU6qiSKhYj0gX8l7
+          JKq9R3j4ar61IGqHB9wgOnDVhsY3PyYakmgb3S2iiIuzQmZveGSDLe2iwWNRzGbP
+          Y8AVdnznG2rFz8groj/L+GEANZi+kPGleubymtgVbyW/kOHfCttHnHgZncZSHqKX
+          bF+dNDIXCutJIGRFQe0DtffNKnlehSKsKYGR4dewb6TW3urVSQO5UgPc7AN/6NzH
+          hzIiL650y251dC32MXbV9QT0LgxH5pBpQ/V1p3fWB+k5XPmrYGeq4P5yyKzpijH8
+          N4G+f2xUxI+YGKbka5XnpQ3Wi3T0nacCAwEAAaNTMFEwHQYDVR0OBBYEFFnM0aYk
+          +gjwQ/REVqgs+UOkRgRZMB8GA1UdIwQYMBaAFFnM0aYk+gjwQ/REVqgs+UOkRgRZ
+          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAK/pyfRN/tZN9Qn2
+          Bf+0uHUEyqY9oqjVHmmIv612B5gBsNn4eFT2SXT9Rg1rSjW3zlkHgEZwtWciYPeF
+          WHPdjy/cN/wNBh+igR1XLClBQvcQFvWUQ0sKgG0w6hI+VfzkvNYySUT9xXb4Twok
+          SqmWZiQuUmajLPAxxY30AAZZkvI+jZYwIzr7DBvQn9ANfzxEojRDmLSA/IUpUE44
+          UF9r7R6t+SD9PZnzKasQ3tgINjGpVpc8K7sIZpLUlEjsNTeKZoraQDxs6j2pV0/Y
+          p3T0OW9RtKkpKB7JA9qME2gxBcrHpSSVI5YQopWp2AI6KiYLg4rWZPzxR26ITg3X
+          RJT6H9n1/Iist7MghRh0u24fS+wxAXMPSHycfo6zxbCVoh/66tohot0nkHIFdcvR
+          T8BTzh1dvbOcdxlaHQEdCa2UoBS67Wl1XDAsmpJlEEgUt794zScbER2eYrd56+3o
+          pUcq6bqZQfTkRC6u6DXEgsDxNXGhaXWavR9F91Xc0+DLA/CcUQ==
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $cert -Encoding ascii
+          $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'Hosted Git OpenSSL is unavailable.' }
+          $der = Join-Path $env:RUNNER_TEMP 'xb-preview-recipient.der'
+          & $openssl x509 -in $cert -outform DER -out $der
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e0711fe188b63b48131a741ad499c4c4c094757bcdee47f0d72fbb6cc9ddfc1d') { throw 'Temporary recipient certificate mismatch.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-Sandbox.zip'
+          $cms = Join-Path $env:RUNNER_TEMP 'XboxHub-ArabicPreview-Sandbox.zip.cms'
+          & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out $cms $cert
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cms -PathType Leaf)) { throw 'Encryption failed; shall not upload anything.' }
+          Write-Host ('PREVIEW_ENVELOPE_SHA256=' + (Get-FileHash -LiteralPath $cms -Algorithm SHA256).Hash.ToLowerInvariant())
+          Write-Host ('PREVIEW_ENVELOPE_BYTES=' + (Get-Item -LiteralPath $cms).Length)
+      - name: Upload encrypted Sandbox handoff for one day only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xbox-arabic-preview-sandbox-encrypted
+          path: ${{ runner.temp }}/XboxHub-ArabicPreview-Sandbox.zip.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
