@@ -1,0 +1,180 @@
+name: Xbox synthetic original-compatible app UI QA
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-original-fixture-ui-qa.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-original-fixture-ui-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - name: Checkout pinned QA-only private candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: e92b72a00c3c1a4c16c6af5d13cea10bf1e0b9d4
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile isolated QA mode and test actual parameterless WPF startup and restart
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne 'e92b72a00c3c1a4c16c6af5d13cea10bf1e0b9d4') { throw 'Private source pin mismatch.' }
+          $log=Join-Path $env:RUNNER_TEMP 'xbox-original-fixture-ui-build.log'
+          $test='private-source/qa/recovery-tests/OriginalFixtureUi/OriginalFixtureUi.csproj'
+          & dotnet build $test --configuration Release -p:OriginalDataPlanQa=true -p:UseAppHost=false -p:DebugType=None -p:DebugSymbols=false *> $log
+          if($LASTEXITCODE -ne 0){
+            $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+            throw 'Private QA build failed; raw diagnostics suppressed.'
+          }
+          $fixture=Join-Path $env:RUNNER_TEMP ('XboxOriginal0112-QA-'+[guid]::NewGuid().ToString('N'))
+          $app=Join-Path $fixture 'App'
+          New-Item -ItemType Directory -Path $app | Out-Null
+          $build='private-source/qa/recovery-tests/OriginalFixtureUi/bin/Release/net10.0-windows'
+          $required=@('OriginalFixtureUi.dll','OriginalFixtureUi.deps.json','OriginalFixtureUi.runtimeconfig.json','XboxHub.ArabicPreview.dll')
+          foreach($name in $required){Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $app $name)}
+          $appBuild='private-source/src/XboxHub.Desktop/bin/Release/net10.0-windows'
+          $testDll=Join-Path $app 'XboxHub.ArabicPreview.dll'
+          if((Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $appBuild 'XboxHub.ArabicPreview.dll') -Algorithm SHA256).Hash){throw 'QA tested app DLL differs from guest package input.'}
+          $testLog=Join-Path $env:RUNNER_TEMP 'xbox-original-fixture-ui-test.log'
+          & dotnet (Join-Path $app 'OriginalFixtureUi.dll') $fixture *> $testLog
+          if($LASTEXITCODE -ne 0){
+            $labels=[regex]::Matches((Get-Content -LiteralPath $testLog -Raw),'QA invariant failed: [a-zA-Z0-9 ,/-]+') | ForEach-Object Value | Sort-Object -Unique
+            if($labels){$labels|ForEach-Object{Write-Host $_}}
+            foreach($known in @('Synthetic original QA opt-in required','Only a dedicated synthetic Windows runner or Sandbox fixture is permitted','Dedicated synthetic QA root required','QA sidecar input changed','Unrecognized synthetic settings schema','Required UI control missing','Fixture file count exceeded','Fixture byte bound exceeded','Bounded fixture file too large','Synthetic opt-out required','Synthetic baseline sequence required','Synthetic missing runtime required','Expected synthetic input absent')) { if(Select-String -LiteralPath $testLog -SimpleMatch $known -Quiet){Write-Host ('Known QA refusal: '+$known)} }
+            throw 'Candidate synthetic UI test failed; raw private diagnostics suppressed.'
+          }
+          if(-not(Select-String -LiteralPath $testLog -Pattern '^XBOX_ORIGINAL_COMPATIBLE_QA_UI_ASSERTIONS=44\s*$' -Quiet)){throw 'Expected 44 UI invariants not proven.'}
+          if(-not(Select-String -LiteralPath $testLog -Pattern '^XBOX_ORIGINAL_COMPATIBLE_QA_ONLY_NO_REAL_DATA_NO_UPDATE_NO_GAME_NO_PUBLICATION\s*$' -Quiet)){throw 'QA isolation marker absent.'}
+          Write-Host 'XBOX_ORIGINAL_COMPATIBLE_QA_UI_ASSERTIONS=44'
+          Write-Host 'XBOX_ORIGINAL_COMPATIBLE_QA_ONLY_NO_REAL_DATA_NO_UPDATE_NO_GAME_NO_PUBLICATION'
+      - name: Package exact tested candidate assembly and guest-only seed, no app updater
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $build='private-source/src/XboxHub.Desktop/bin/Release/net10.0-windows'
+          $stage=Join-Path $env:RUNNER_TEMP 'xbox-original-fixture-qa-handoff'
+          $app=Join-Path $stage 'App';New-Item -ItemType Directory -Path $app | Out-Null
+          $members=@()
+          foreach($name in @('XboxHub.ArabicPreview.dll','XboxHub.ArabicPreview.deps.json','XboxHub.ArabicPreview.runtimeconfig.json')){
+            $source=Join-Path $build $name;$dest=Join-Path $app $name
+            if(!(Test-Path -LiteralPath $source -PathType Leaf)){throw 'Required candidate member missing.'}
+            Copy-Item -LiteralPath $source -Destination $dest
+            $members+=@{name=$name;bytes=(Get-Item -LiteralPath $dest).Length;sha256=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()}
+            Write-Host ('QA_MEMBER='+$name+'|'+(Get-Item -LiteralPath $dest).Length+'|'+(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant())
+          }
+          @{sourceSha='e92b72a00c3c1a4c16c6af5d13cea10bf1e0b9d4';mode='synthetic-original-fixture-QA-only';members=$members} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'fixture-manifest.json') -Encoding utf8
+          @'
+          # Synthetic candidate QA only; launch inside disposable offline Windows Sandbox.
+          $ErrorActionPreference='Stop'
+          if ($env:USERNAME -ne 'WDAGUtilityAccount' -or -not(Test-Path 'C:\Users\WDAGUtilityAccount')) { throw 'WINDOWS_SANDBOX_GUEST_REQUIRED' }
+          if (@(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up').Count -ne 0) { throw 'NETWORK_ADAPTER_ACTIVE' }
+          if(-not(& dotnet --list-runtimes | Select-String '^Microsoft.WindowsDesktop.App 10\.')) { throw 'DOTNET_DESKTOP_RUNTIME_REQUIRED' }
+          $root=Join-Path $env:TEMP ('XboxOriginal0112-QA-'+[guid]::NewGuid().ToString('N'))
+          if(Test-Path $root){throw 'FRESH_QA_FIXTURE_REQUIRED'}
+          $manifest=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixture-manifest.json') -Raw | ConvertFrom-Json
+          $files=@('XboxHub.ArabicPreview.dll','XboxHub.ArabicPreview.deps.json','XboxHub.ArabicPreview.runtimeconfig.json')
+          if(@($manifest.members).Count -ne 3){throw 'UNEXPECTED_PAYLOAD'}
+          $app=Join-Path $root 'App'
+          New-Item -ItemType Directory -Path $app | Out-Null
+          foreach($name in $files){
+           $entries=@($manifest.members | Where-Object name -CEQ $name)
+           if($entries.Count -ne 1){throw 'UNEXPECTED_MEMBER'}
+           $src=Join-Path (Join-Path $PSScriptRoot 'App') $name
+           if((Get-Item -LiteralPath $src).Length -ne $entries[0].bytes -or (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entries[0].sha256){throw 'MEMBER_HASH_MISMATCH'}
+           $dest=Join-Path $app $name;Copy-Item -LiteralPath $src -Destination $dest
+           if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entries[0].sha256){throw 'COPY_HASH_MISMATCH'}
+          }
+          function WriteUtf8([string]$path,[string]$value){[IO.File]::WriteAllText($path,$value,[Text.UTF8Encoding]::new($false))}
+          WriteUtf8 (Join-Path $root '.xbox-original-0112-qa.synthetic') 'synthetic-only-original-0112-baseline-v1'
+          WriteUtf8 (Join-Path $root 'xboxhub.portable') ''
+          function Seed([string]$path,[string]$title,[string]$id){
+           New-Item -ItemType Directory -Path $path -Force | Out-Null
+           WriteUtf8 (Join-Path $path 'library.json') (ConvertTo-Json -InputObject @([ordered]@{Id=$id;Title=$title;ExecutablePath=(Join-Path $root 'DO-NOT-LAUNCH-NONEXISTENT.exe');AddedAtUtc='2026-01-01T00:00:00+00:00';IsFavorite=$true}) -Compress)
+           WriteUtf8 (Join-Path $path 'automatic-update-checks.txt') 'disabled'
+           WriteUtf8 (Join-Path $path 'update-state.json') '{"HighestAcceptedSequence":4,"HighestAcceptedVersion":"0.1.12","LastVerifiedAtUtc":"2026-01-01T00:00:00+00:00"}'
+           WriteUtf8 (Join-Path $path 'xcl-runtime.json') (ConvertTo-Json -InputObject @{SchemaVersion=1;ExecutablePath=(Join-Path $root 'NONEXISTENT\xcl.exe');Version='synthetic-not-runnable';PageBudgetMb=5120} -Compress)
+           [IO.File]::WriteAllBytes((Join-Path $path 'qa-opaque-state.dat'),[byte[]](0,1,2,255,42))
+          }
+          Seed (Join-Path $root 'Data') 'QA PORTABLE SENTINEL' '11111111-1111-4111-8111-111111111111'
+          Seed (Join-Path $root 'SyntheticLocal\XboxHub') 'QA LEGACY SENTINEL' '22222222-2222-4222-8222-222222222222'
+          WriteUtf8 (Join-Path $root 'qa-game.log') "Synthetic start`nMissing DLL synthetic-runtime.dll`nVK_ERROR_DEVICE_LOST"
+          $env:XBOX_ORIGINAL_FIXTURE_QA='1'
+          Write-Host "QA fixture only: $root"
+          Write-Host "Synthetic log: $(Join-Path $root 'qa-game.log')"
+          $proc=Start-Process -FilePath 'dotnet.exe' -ArgumentList @('"' +(Join-Path $app 'XboxHub.ArabicPreview.dll')+'"') -WorkingDirectory $app -PassThru
+          Write-Host "Candidate preview process ID: $($proc.Id). To restart, keep this fixture and launch the same DLL from this QA-enabled guest session; never install over original."
+          
+          '@ | Set-Content -LiteralPath (Join-Path $stage 'Seed-And-Launch-In-Sandbox.ps1') -Encoding utf8
+          'QA ONLY: use already installed .NET Windows Desktop 10 runtime inside offline Windows Sandbox, map only this extracted package read-only, run Seed-And-Launch-In-Sandbox.ps1 in guest. No real data, original app, updater, network or install.' | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
+          $zip=Join-Path $env:RUNNER_TEMP 'Xbox-Original-Compatible-QA-Fixture.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          Write-Host ('QA_ZIP_SHA256='+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())
+      - name: Encrypt app QA-only handoff, never upload plaintext
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $cert=Join-Path $env:RUNNER_TEMP 'fixture-recipient.pem'
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEOzCCAqOgAwIBAgIUIzW6hzw13V1fNBL5YjKonhFs6UAwDQYJKoZIhvcNAQEL
+          BQAwLTErMCkGA1UEAwwiWGJveCBvcmlnaW5hbCBmaXh0dXJlIFFBIHJlY2lwaWVu
+          dDAeFw0yNjEyMjYwNjEzMDFaFw0yNjEyMjgwNjEzMDFaMC0xKzApBgNVBAMMIlhi
+          b3ggb3JpZ2luYWwgZml4dHVyZSBRQSByZWNpcGllbnQwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQDF+NXB8cUNMr5t/tc4R1s7dZ6TLCjQ4JO0Ns8XMvcv
+          GpFQQs/nyODC3ejTyJfZk8ZjKbWvpLNkATcmqOyPGn8PQCMU+eVteEckTTKpeL0j
+          IB+wo1LBxHVInn3kprwogh/Qa/XFWULUhEoX3AsIg6RDzN1dU3/qo3iRbPflMQbj
+          IVux6MhO8YRPfMzO6u7LY+gcMUdmL/fN1WG6ogZDLKTxmqkeE6jAvdWuhOoMVvQ+
+          qsGysYbEhTcj89g2WiX8pRTZFRoEVRQQmFNstyREx1QYqLyFQHNFfVGWxqKYSy9P
+          M68h9+EF8tlwxTVbAyKUTpVsLX47CVcvAEAQPKLu2EZadgIkxdYfEJxLPQ7j7Qz3
+          eyjXCrqYYBDQOXpUniCl+xpTkP0tATHY9gUBsbVtmB0C32Bbma4jvtacC+J1M2YR
+          2d26NF0utPmz+6nOkry02VJPfO33NouwgrzK8GNAt3VoeQmzmTwiHamTJPNSr43k
+          OOAPoc8fGhzs1v0wB4lAj5MCAwEAAaNTMFEwHQYDVR0OBBYEFL6496uD/+4FHCYf
+          gfQpDtri6eDKMB8GA1UdIwQYMBaAFL6496uD/+4FHCYfgfQpDtri6eDKMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAB3OVIEjQL9vKSIP2AwVAlXt
+          jE2gyapUzntZp9NTfhCuGgZJbCQi97ZLFd2FfDA+gwFvLVi7UQ4SOuDj/N5A7CeP
+          vAYnBDn20zysFJ7SO7iMVNlDJ5ZQu5/OuxF8BG7xB7u9gsdo8xQjexR4goXfISUh
+          jyqbpyIYsafvRwdjCAFBNplLygbTi5zuYzNsOZ91pXaFPASeXENl9Zvt0ZtjOoFp
+          EXt9LOvTGXIl++b62qSI83QnzB5/D2df5gw/J9muUJRBLCVGfDnbW/fGKQszOyAd
+          hf/ENc53oIxU/9YqtBrTM26MFijltgpW7w7cVEnYacOZPQBR+9R7pDJe4rMhNHWY
+          54u8BjX2fDscowRtNQcx4w6Od0CzUurrAiJrt5i8Daj0AOQnzKzQBIgK3o+jbz7z
+          BAHOAKRjZIWb3yxSkmmefvmb2UZqJJt08q38DQ9W8KSgCyLNT0kn7jwd7b/YMy2O
+          aHfQefAhMpQ7ThKyjxaBQyszU2IYL/yerr66HrRTqg==
+          -----END CERTIFICATE-----
+          '@ | Set-Content -LiteralPath $cert -Encoding ascii
+          $openssl='C:\Program Files\Git\usr\bin\openssl.exe'
+          if(!(Test-Path -LiteralPath $openssl -PathType Leaf)){throw 'OpenSSL unavailable.'}
+          $der=Join-Path $env:RUNNER_TEMP 'fixture-recipient.der'
+          & $openssl x509 -in $cert -outform DER -out $der
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $der -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1efa217ce6172a970b94a4ed625627d402d818f8b8c0cf289649387f705ad016'){throw 'Recipient mismatch.'}
+          $zip=Join-Path $env:RUNNER_TEMP 'Xbox-Original-Compatible-QA-Fixture.zip'
+          $cms=Join-Path $env:RUNNER_TEMP 'Xbox-Original-Compatible-QA-Fixture.zip.cms'
+          & $openssl cms -encrypt -binary -aes-256-gcm -in $zip -outform DER -out $cms $cert
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cms -PathType Leaf)){throw 'Encryption failed; no upload.'}
+          Write-Host ('QA_ENVELOPE_SHA256='+(Get-FileHash -LiteralPath $cms -Algorithm SHA256).Hash.ToLowerInvariant())
+      - name: Upload encrypted QA artifact only for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xbox-original-compatible-synthetic-qa-encrypted
+          path: ${{ runner.temp }}/Xbox-Original-Compatible-QA-Fixture.zip.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
