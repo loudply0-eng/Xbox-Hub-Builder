@@ -1,0 +1,248 @@
+name: Xbox original 0.1.12 public CI synthetic baseline
+on:
+  push:
+    branches: [qa/original-0112-baseline-ci-20261226]
+    paths: [".github/workflows/xbox-original-0112-ci-baseline.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-original-0112-ci-baseline
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/qa/original-0112-baseline-ci-20261226' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Observe authenticated original desktop in firewall-isolated runner-only synthetic fixture
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:QA_RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'GITHUB_HOSTED_QA_RUNNER_ONLY' }
+          $inputRoot=Join-Path $env:RUNNER_TEMP 'XboxOriginal0112-public-input'
+          $guestRoot=Join-Path $env:RUNNER_TEMP 'XboxOriginal0112-CI-fixture'
+          $manifestFile=Join-Path $inputRoot 'manifest.json'
+          $package=Join-Path $inputRoot 'XboxHub-0.1.12-win-x64.zip'
+          $report=[ordered]@{ test='original-0112-public-Windows-CI-synthetic-baseline-NOT-SANDBOX';status='FAIL_CLOSED';firewallProfiles=@();firewallProfilesEnabled=$false;firewallRuleEvidence=@();appNetworkBlocked=$false;noOriginalData=$true;manifestVerified=$false;packageVerified=$false;memberVerification=@();launchAttempted=$false;updaterExecuteDenied=$false;uiObserved=$false;selectedDataRole='unknown';uiPortableSentinel=$false;uiLegacySentinel=$false;originalClosed=$false;updaterObserved=$false;gameLibraryNavigated=$false;visibleFeatureIndicators=@();markers=@();before=@();after=@();changes=@();errors=@();limitations=@('GitHub-hosted Windows runner; NOT Windows Sandbox.','Only synthetic data and missing-game paths. No original user profile.','Root evidence is a UI sentinel observation, not a complete file-I/O trace.','Feature indicators are visible names only, not functional game tests.','Marker filename historical; empty synthetic contents not shown equivalent to original marker contents.','Synthetic JSON uses known earlier schema; actual 0.1.12 runner/compatibility schemas are not inferred.','Opaque sentinel checks preservation only.','Helper execution is denied for this experiment; no signed OTA install or rollback is tested.','Manifest RSA authentication is not Windows Authenticode.') }
+          $proc=$null
+          function Assert([bool]$ok,[string]$reason){ if(-not $ok){ throw $reason } }
+          function Hash([string]$p){ (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
+          function HashStream($stream){$sha=[Security.Cryptography.SHA256]::Create();try{([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}}
+          function WriteUtf8([string]$p,[string]$s){[IO.File]::WriteAllText($p,$s,[Text.UTF8Encoding]::new($false))}
+          function Snapshot([string]$root,[string]$role){
+              $rows=@(); $total=0L
+              if(Test-Path -LiteralPath $root){
+                  $todo=New-Object 'System.Collections.Generic.Stack[string]'
+                  $todo.Push($root)
+                  while($todo.Count -gt 0){
+                      $dir=$todo.Pop()
+                      foreach($f in Get-ChildItem -LiteralPath $dir -Force | Sort-Object FullName){
+                          Assert (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'REPARSE_IN_SYNTHETIC_ROOT'
+                          $relative=$f.FullName.Substring($root.Length).TrimStart('\')
+                          Assert ($relative.Split('\').Count -le 6) 'SYNTHETIC_SNAPSHOT_DEPTH_EXCEEDED'
+                          if($f.PSIsContainer){$todo.Push($f.FullName);continue}
+                          $total += $f.Length
+                          Assert ($rows.Count -lt 128 -and $total -le 700MB) 'SYNTHETIC_SNAPSHOT_LIMIT_EXCEEDED'
+                          $rows += [ordered]@{role=$role; path=$relative; bytes=$f.Length; sha256=(Hash $f.FullName)}
+                      }
+                  }
+              }
+              return $rows
+          }
+          function SeedData([string]$dir,[string]$title,[string]$guid){
+              New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+              $missing=Join-Path $guestRoot 'DO-NOT-LAUNCH-NONEXISTENT.exe'
+              Assert (-not(Test-Path $missing)) 'UNEXPECTED_GAME'
+              $entry=[ordered]@{Id=$guid;Title=$title;ExecutablePath=$missing;AddedAtUtc='2026-01-01T00:00:00+00:00';IsFavorite=$true}
+              WriteUtf8 (Join-Path $dir 'library.json') (ConvertTo-Json -InputObject @($entry) -Depth 4 -Compress)
+              WriteUtf8 (Join-Path $dir 'automatic-update-checks.txt') 'disabled'
+              WriteUtf8 (Join-Path $dir 'update-state.json') '{"HighestAcceptedSequence":4,"HighestAcceptedVersion":"0.1.12","LastVerifiedAtUtc":"2026-01-01T00:00:00+00:00"}'
+              WriteUtf8 (Join-Path $dir 'xcl-runtime.json') ('{"SchemaVersion":1,"ExecutablePath":'+(ConvertTo-Json -InputObject (Join-Path $guestRoot 'NONEXISTENT\xcl.exe') -Compress)+',"Version":"synthetic-not-runnable","PageBudgetMb":6144}')
+              WriteUtf8 (Join-Path $dir 'qa-opaque-state.dat') 'QA-OPAQUE-NOT-A-PRODUCTION-SCHEMA'
+          }
+          try {
+              Assert ($env:GITHUB_ACTIONS -ceq 'true' -and $env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:GITHUB_REPOSITORY -ceq 'loudply0-eng/Xbox-Hub-Builder' -and $env:GITHUB_REF -ceq 'refs/heads/qa/original-0112-baseline-ci-20261226') 'GITHUB_HOSTED_QA_RUNNER_ONLY'
+              Assert ([IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) 'RUNNER_TEMP_NOT_ABSOLUTE'
+              Assert (-not(Test-Path $guestRoot) -and -not(Test-Path $inputRoot)) 'FRESH_RUNNER_REQUIRED'
+              $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+              $report.firewallProfiles=@($profiles | ForEach-Object { @{name=$_.Name;enabled=[string]$_.Enabled} })
+              Assert ($profiles.Count -eq 3 -and @($profiles | Where-Object { [string]$_.Enabled -ne 'True' }).Count -eq 0) 'ACTIVE_FIREWALL_PROFILES_NOT_ENABLED'
+              $report.firewallProfilesEnabled=$true
+              New-Item -ItemType Directory -Path $inputRoot | Out-Null
+              [IO.File]::WriteAllBytes($manifestFile,[Convert]::FromBase64String('eyJrZXlJZCI6Inhib3hodWItcnNhMzA3Mi05OTg2MzQ1MDg5Y2MxNTEzIiwicGF5bG9hZCI6ImV5SnpZMmhsYldGV1pYSnphVzl1SWpveExDSndjbTlrZFdOMFNXUWlPaUo0WW05NExXaDFZaTFtYjNJdGNHTWlMQ0pqYUdGdWJtVnNJam9pYzNSaFlteGxJaXdpZG1WeWMybHZiaUk2SWpBdU1TNHhNaUlzSW5KbGJHVmhjMlZUWlhGMVpXNWpaU0k2TkN3aWNHeGhkR1p2Y20waU9pSjNhVzVrYjNkeklpd2lZWEpqYUdsMFpXTjBkWEpsSWpvaWVEWTBJaXdpY0dGamEyRm5aVlZ5YkNJNkltaDBkSEJ6T2k4dmRYQmtZWFJsY3k1dFlXaHRiM1ZrWVd4cWRXOXlZVzU1TG5OMGIzSmxMM04wWVdKc1pTOVlZbTk0U0hWaUxUQXVNUzR4TWkxM2FXNHRlRFkwTG5wcGNDSXNJbkJoWTJ0aFoyVkdiM0p0WVhRaU9pSjZhWEFpTENKd1lXTnJZV2RsVTJsNlpTSTZPVGd4TkRrNU16WXNJbkJoWTJ0aFoyVlRhR0V5TlRZaU9pSXpORE0yT1dRM1pqUmlZemt4TlRFeU1qVTVPVGd5T0dRME9UQXhZMlkxTjJFelpXRTJaR1JtWm1Jd09USTFaalV3T1RFeFlUVTNZelEzTXpGak1XRXdJaXdpYldsdWFXMTFiVlZ3WkdGMFpYSldaWEp6YVc5dUlqb2lNQzR4TGpFeElpd2lkR2wwYkdVaU9pSllZbTk0SUVoMVlpQXdMakV1TVRJaUxDSmtZWFJsSWpvaU1qQXlOaTB4TWkweE1DSXNJbU5vWVc1blpYTWlPbHNpUVhWMGIyMWhkR2xqSUhWd1pHRjBaU0JqYUdWamEzTWdZMkZ1SUdKbElIUjFjbTVsWkNCdmJpQnZjaUJ2Wm1ZZ2FXNGdVMlYwZEdsdVozTXVJaXdpVFdGdWRXRnNJSFZ3WkdGMFpTQmphR1ZqYTNNZ2NtVnRZV2x1SUdGMllXbHNZV0pzWlM0aVhYMD0iLCJzaWduYXR1cmUiOiJMOWV5TWlJaXdRQnVNbnJYMnZCMVBYcGNDa2NLeldnVEhGVFJlbFhCZnFQRmNMN0R0MGhRK2F5Nkdja3lkRjdsUE15Q0tVVTlnemZRNSsxeUxsYTlCUExBTXUzcEVqZzlvZ1dHUjJaTHNZQ2NOdDROUy9jTkwxSW9uR2lJRVYrOFQ5UmFGOHAzQ0V3SXRFTkpNN29PRE9tSUljSzhsNmlqd2RGeCswWDBvcVFzeUpsdStyenRtZThkODZCd0lpdnpGWHlSTllnQkpvUzBkdG4weGU0bkQrZEJOYXhBaGdqSm1NVFU4WTVNNkQ1TTNsK1BKOHpTMnBUeHo2NzZYdXk0Yld5M1NaL1RDWng4ZTU0ZUllQ1RQN0s2Q3ZkbEpBazlMWTNrTjRSZGp2N002MjVEVzhDZHhsaEp4b1M2cnFlMitGQzdVWUVFZWQvcENjS1Q2M0p1YUtWbFVHdFJqejYvN1VjZXRidWNiTmVVTWt1ek1ab1N6NjVTVkNOd2ZBdG0xR1BrUndVc3NsakJqSDBTM0ZnRDFKaVpLWEFjb1FPOWdlbEtmWUFoREcyTm1mMmFWLzM4bDcxQUE5S0lVOXEvQ2UrcVRCU3B2WHJQMTY4aENub2t2VkVKeXJUN2dNRjgvZjR4eFY1a2dXeFg2cENuUEtpbTZyVHpqY1RPVGJ5ZiJ9'))
+              Assert ((Get-Item -LiteralPath $manifestFile).Length -eq 1332 -and (Hash $manifestFile) -eq '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647') 'WRONG_MANIFEST_BYTES'
+              $envelope=Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+              Assert ($envelope.keyId -ceq 'xboxhub-rsa3072-9986345089cc1513') 'WRONG_KEY_ID'
+              $payload=[Convert]::FromBase64String($envelope.payload)
+              $signature=[Convert]::FromBase64String($envelope.signature)
+              $params=New-Object Security.Cryptography.RSAParameters
+              $params.Modulus=[Convert]::FromBase64String('jdjBmNbij7n3n/lHFpe5t6kGOsMNFMZgPvWt6NDpvMwHlswExi0/c4x+BjOQsYephTSjTyrF3yj7aLLE0OhXTtOEu1OU7aTApK8dPaLdEAWokVwCy1sVspAclOw9gqBaDuPXp5/8DdzsO5IWTm5xvZF7eJfH7Sjn0ET7b5yvS7jtVuJNhK4ujUmB/m7AAftBbh2Gur6MonFDj1gQlRauCzp5A/mozegZwnhLtkB+YkOBq1ey16SwFaVgilL5QjqGW+R3ODQ2muhfha7L2ZUI/lNdSwpVsS0n6OXJQEMyyQlGnZ8CcTX+9yo2YXgwaFiBLBJaFceQxYA4K7+f9JJHLFZxX3ig+YeywL1EJYE5lTiqHg/VoFi5zzsjtgQhbGmZ3myhzcQOsHi2OFSOYJhhPtyhULVyiIXYYEP07svlDOOEwA0wSLLoTw1cAXMWa0R6Cv/pD39FUnORgOgl4iijQry7NeHfQYeoL5sUQAk9mzq6BdvF0eiGmjTOAmlEszTR')
+              $params.Exponent=[Convert]::FromBase64String('AQAB')
+              $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider
+              try {
+                  $rsa.PersistKeyInCsp=$false; $rsa.ImportParameters($params)
+                  Assert ($rsa.KeySize -eq 3072) 'WRONG_RSA_BITS'
+                  Assert ($rsa.VerifyData($payload,'SHA256',$signature)) 'BAD_RSA_SIGNATURE'
+              } finally { $rsa.Dispose() }
+              $m=[Text.Encoding]::UTF8.GetString($payload) | ConvertFrom-Json
+              Assert ($m.schemaVersion -eq 1 -and $m.productId -ceq 'xbox-hub-for-pc' -and $m.channel -ceq 'stable' -and $m.version -ceq '0.1.12' -and $m.releaseSequence -eq 4 -and $m.minimumUpdaterVersion -ceq '0.1.11' -and $m.platform -ceq 'windows' -and $m.architecture -ceq 'x64' -and $m.packageFormat -ceq 'zip' -and $m.packageUrl -ceq 'https://updates.mahmoudaljuorany.store/stable/XboxHub-0.1.12-win-x64.zip' -and $m.packageSize -eq 98149936 -and $m.packageSha256 -ceq '34369d7f4bc915122599828d4901cf57a3ea6ddffb0925f50911a57c4731c1a0') 'SIGNED_PAYLOAD_WRONG'
+              $report.manifestVerified=$true
+              # Public signed ZIP only. A bounded downloader refuses redirects and content above signed size.
+              Add-Type -AssemblyName System.Net.Http
+              $handler=[Net.Http.HttpClientHandler]::new();$handler.AllowAutoRedirect=$false;$handler.UseCookies=$false
+              $client=[Net.Http.HttpClient]::new($handler);$client.Timeout=[TimeSpan]::FromMinutes(3)
+              try{
+                  $response=$client.GetAsync([Uri]$m.packageUrl,[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+                  try{
+                      Assert ([int]$response.StatusCode -eq 200) 'PUBLIC_PACKAGE_HTTP_REFUSED'
+                      if($response.Content.Headers.ContentLength -ne $null){Assert ($response.Content.Headers.ContentLength -eq $m.packageSize) 'PUBLIC_PACKAGE_LENGTH_MISMATCH'}
+                      $source=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$target=[IO.File]::Open($package,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                      try{
+                          $buffer=New-Object byte[] 1048576;$total=0L
+                          while(($n=$source.Read($buffer,0,$buffer.Length)) -gt 0){$total+=$n;Assert ($total -le $m.packageSize) 'PUBLIC_PACKAGE_LIMIT_EXCEEDED';$target.Write($buffer,0,$n)}
+                          Assert ($total -eq $m.packageSize) 'PUBLIC_PACKAGE_INCOMPLETE'
+                      }finally{$target.Dispose();$source.Dispose()}
+                  }finally{$response.Dispose()}
+              }finally{$client.Dispose()}
+              Assert ((Get-Item -LiteralPath $package).Length -eq $m.packageSize -and (Hash $package) -eq $m.packageSha256) 'WRONG_PACKAGE_BYTES'
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $expected=@{'XboxHub.exe'=@(139911212,'5c5aed24727c3b0c7de106d1a886ea6230f4a93ea6e13260f683497a0224c847');'XboxHub.Updater.exe'=@(73561115,'fa0907a8b703ed6afa5397d5168dd167f178abacbfa1a1d82782d57e90e9d966')}
+              $zip=[IO.Compression.ZipFile]::OpenRead($package)
+              try{
+                  Assert ($zip.Entries.Count -eq 2) 'UNEXPECTED_ZIP_ENTRIES'
+                  foreach($name in $expected.Keys){
+                      $entries=@($zip.Entries | Where-Object FullName -CEQ $name)
+                      Assert ($entries.Count -eq 1 -and $entries[0].Length -eq $expected[$name][0]) 'MISSING_DUPLICATE_OR_WRONG_MEMBER'
+                      $s=$entries[0].Open(); try{$h=HashStream $s}finally{$s.Dispose()}
+                      Assert ($h -ceq $expected[$name][1]) 'WRONG_MEMBER_BYTES'
+                      $report.memberVerification += [ordered]@{name=$name;bytes=$entries[0].Length;sha256=$h}
+                  }
+                  $report.packageVerified=$true
+                  $app=Join-Path $guestRoot 'App';$data=Join-Path $guestRoot 'Data'
+                  $legacy=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'XboxHub'
+                  Assert ($legacy.StartsWith(($env:USERPROFILE.TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase)) 'LEGACY_ROOT_OUTSIDE_FRESH_RUNNER_PROFILE'
+                  Assert (-not(Test-Path $legacy)) 'LEGACY_RUNNER_ALREADY_HAS_DATA'
+                  New-Item -ItemType Directory -Path $app -ErrorAction Stop | Out-Null
+                  foreach($entry in $zip.Entries){
+                      $dest=Join-Path $app $entry.FullName
+                      [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$dest,$false)
+                      Assert ((Hash $dest) -ceq $expected[$entry.FullName][1]) 'EXTRACTED_FILE_MISMATCH'
+                  }
+              } finally {$zip.Dispose()}
+              $helper=Join-Path $app 'XboxHub.Updater.exe'
+              $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+              $null=& icacls.exe $helper /deny ('*'+$sid+':(X)')
+              Assert ($LASTEXITCODE -eq 0) 'HELPER_EXECUTION_DENIAL_FAILED'
+              $report.updaterExecuteDenied=$true
+              $appExe=Join-Path $app 'XboxHub.exe'
+              foreach($program in @($appExe,$helper)){
+                foreach($direction in @('Outbound','Inbound')){
+                  $ruleName='Xbox0112SyntheticQA-'+[guid]::NewGuid().ToString('N')
+                  New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction $direction -Action Block -Profile Any -Program $program -Enabled True -ErrorAction Stop | Out-Null
+                  $activeRule=Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore -ErrorAction Stop
+                  $filter=$activeRule | Get-NetFirewallApplicationFilter
+                  Assert ([string]$activeRule.Enabled -eq 'True' -and [string]$activeRule.Action -eq 'Block' -and [string]$activeRule.Direction -eq $direction -and [string]$activeRule.Profile -eq 'Any' -and [string]$filter.Program -ieq $program) 'APP_SPECIFIC_ACTIVE_FIREWALL_RULE_NOT_PROVEN'
+                  $report.firewallRuleEvidence+=@{program=[IO.Path]::GetFileName($program);direction=$direction;action='Block';profile='Any';activeStore=$true}
+                }
+              }
+              Assert ($report.firewallRuleEvidence.Count -eq 4) 'MISSING_APP_FIREWALL_RULES'
+              $report.appNetworkBlocked=$true
+              WriteUtf8 (Join-Path $guestRoot 'xboxhub.portable') ''
+              SeedData $data 'QA PORTABLE SENTINEL' '11111111-1111-4111-8111-111111111111'
+              SeedData $legacy 'QA LEGACY SENTINEL' '22222222-2222-4222-8222-222222222222'
+              $report.markers=@([ordered]@{role='portable';syntheticRoot=$data;marker='xboxhub.portable';markerBytes=0},[ordered]@{role='legacy';syntheticRoot=$legacy})
+              $report.before=@(Snapshot $data 'portable')+@(Snapshot $legacy 'legacy')+@(Snapshot $app 'app')
+              $appExe=Join-Path $app 'XboxHub.exe'
+              $report.appFileVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($appExe).ProductVersion
+              $report.helperFileVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($helper).ProductVersion
+              Assert (@(Get-Process -Name 'XboxHub','XboxHub.Updater' -ErrorAction SilentlyContinue).Count -eq 0) 'UNEXPECTED_PREEXISTING_PROCESS'
+              Assert ($report.appNetworkBlocked -and $report.updaterExecuteDenied -and $report.packageVerified) 'LAUNCH_GUARDS_NOT_PROVEN'
+              $activeProfiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+              Assert ($activeProfiles.Count -eq 3 -and @($activeProfiles | Where-Object { [string]$_.Enabled -ne 'True' }).Count -eq 0) 'FIREWALL_CHANGED_BEFORE_LAUNCH'
+              $report.launchAttempted=$true
+              $proc=Start-Process -FilePath $appExe -WorkingDirectory $app -PassThru
+              try{
+                  $deadline=[DateTime]::UtcNow.AddSeconds(35)
+                  while(-not $proc.HasExited -and [DateTime]::UtcNow -lt $deadline){$proc.Refresh();if($proc.MainWindowHandle -ne 0){break};Start-Sleep -Milliseconds 250}
+                  Assert (-not $proc.HasExited -and $proc.MainWindowHandle -ne 0) 'ORIGINAL_UI_NOT_READY'
+                  $report.uiObserved=$true
+                  Add-Type -AssemblyName UIAutomationClient
+                  Add-Type -AssemblyName UIAutomationTypes
+                  $root=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                  $desktopTitle=$root.Current.Name
+                  $report.actualWindowTitle=$desktopTitle
+                  # Find only synthetic sentinels. Do not retain general UI text.
+                  $scope=[Windows.Automation.TreeScope]::Descendants
+                  $portableCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'QA PORTABLE SENTINEL')
+                  $legacyCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'QA LEGACY SENTINEL')
+                  $until=[DateTime]::UtcNow.AddSeconds(8)
+                  do {
+                      $report.uiPortableSentinel=($null -ne $root.FindFirst($scope,$portableCondition))
+                      $report.uiLegacySentinel=($null -ne $root.FindFirst($scope,$legacyCondition))
+                      if($report.uiPortableSentinel -or $report.uiLegacySentinel){break}
+                      Start-Sleep -Milliseconds 300
+                  } while([DateTime]::UtcNow -lt $until)
+                  if(-not $report.uiPortableSentinel -and -not $report.uiLegacySentinel){
+                      $buttonCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+                      foreach($button in $root.FindAll($scope,$buttonCondition)){
+                          if($button.Current.Name -match 'Game Library'){
+                              try { $invoke=$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern);$invoke.Invoke();Start-Sleep -Seconds 2;$report.gameLibraryNavigated=$true }catch{}
+                              break
+                          }
+                      }
+                      $report.uiPortableSentinel=($null -ne $root.FindFirst($scope,$portableCondition))
+                      $report.uiLegacySentinel=($null -ne $root.FindFirst($scope,$legacyCondition))
+                  }
+                  $report.selectedDataRole=if($report.uiPortableSentinel -and -not $report.uiLegacySentinel){'portable'}elseif($report.uiLegacySentinel -and -not $report.uiPortableSentinel){'legacy'}else{'unknown'}
+                  foreach($feature in @('Game Library','Runtimes','Settings','Updates','Runners','Compatibility','Benchmark')){
+                      $found=$false
+                      foreach($element in $root.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)){if($element.Current.Name -match ('(^|\s)'+[regex]::Escape($feature)+'($|\s|/)')){$found=$true;break}}
+                      $report.visibleFeatureIndicators+=@{name=$feature;visible=$found}
+                  }
+                  $report.updaterObserved=(@(Get-Process -Name 'XboxHub.Updater' -ErrorAction SilentlyContinue).Count -gt 0)
+                  Assert (-not $report.updaterObserved) 'UPDATER_PROCESS_OBSERVED'
+                  Assert ($proc.CloseMainWindow()) 'ORIGINAL_CLOSE_REQUEST_FAILED'
+                  Assert ($proc.WaitForExit(10000)) 'ORIGINAL_CLOSE_TIMEOUT'
+                  $report.originalClosed=$true
+              } finally {
+                  if($proc -and -not $proc.HasExited){$proc.Kill();$proc.WaitForExit(5000)|Out-Null}
+              }
+              $report.status=if($report.selectedDataRole -eq 'unknown'){'OBSERVED_ROOT_UNKNOWN'}else{'OBSERVED_SYNTHETIC_ROOT'}
+          } catch {
+              $report.errors+= $_.Exception.Message
+          } finally {
+              if($report.launchAttempted){
+                  try {
+                      $report.after=@(Snapshot $data 'portable')+@(Snapshot $legacy 'legacy')+@(Snapshot $app 'app')
+                      $old=@{};$new=@{}
+                      foreach($f in $report.before){$old[$f.role+'|'+$f.path]=$f}
+                      foreach($f in $report.after){$new[$f.role+'|'+$f.path]=$f}
+                      foreach($k in @((@($old.Keys)+@($new.Keys)) | Sort-Object -Unique)){
+                          if(-not $old.ContainsKey($k)){$report.changes+=@{key=$k;change='added'}}
+                          elseif(-not $new.ContainsKey($k)){$report.changes+=@{key=$k;change='missing'}}
+                          elseif($old[$k].sha256 -cne $new[$k].sha256){$report.changes+=@{key=$k;change='bytes-changed'}}
+                      }
+                      $report.seededFilesPreserved=(@($report.changes | Where-Object {$_.change -ne 'added'}).Count -eq 0)
+                  } catch { $report.errors+='SNAPSHOT_FAILED';$report.status='FAIL_CLOSED'}
+              }
+              $json=ConvertTo-Json -InputObject $report -Depth 12
+              $out=Join-Path $env:RUNNER_TEMP 'XboxOriginal0112-CI-report.json'
+              WriteUtf8 $out $json
+              $json
+              if($report.status -eq 'FAIL_CLOSED'){Write-Host 'XBOX_CI_FAIL_CLOSED'}else{Write-Host 'XBOX_CI_ORIGINAL_SYNTHETIC_OBSERVATION_ONLY'}
+          }
+          
+          if($report.status -eq 'FAIL_CLOSED'){exit 4}
+          
+      - name: Upload synthetic observation receipt only, one day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xbox-original-0112-synthetic-ci-receipt
+          path: ${{ runner.temp }}/XboxOriginal0112-CI-report.json
+          compression-level: 9
+          retention-days: 1
+          if-no-files-found: warn
