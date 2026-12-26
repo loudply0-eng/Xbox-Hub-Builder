@@ -1,0 +1,48 @@
+name: Xbox release harness private compile diagnostics
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-release-harness-compile-qa.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 541b158c06a25b5f4fdb13ffbbb25976192dd731
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile managed candidate and harness only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $log=Join-Path $env:RUNNER_TEMP 'XboxReleaseHarnessCompile.log'
+          $out=Join-Path $env:RUNNER_TEMP 'XboxReleaseManagedCompile'
+          function Check-Compile($stage){
+            if($LASTEXITCODE -ne 0){
+              $lines=Get-Content -LiteralPath $log
+              foreach($line in $lines){
+                if($line -match '(?<leaf>[A-Za-z0-9._-]+\.cs)\((?<line>\d+),(?<col>\d+)\).*?error (?<code>CS\d{4})'){
+                  Write-Host ('Compile receipt: '+$Matches.leaf+':'+$Matches.line+':'+$Matches.col+' '+$Matches.code)
+                }elseif($line -match 'error (CS|MSB|NETSDK)\d{4}'){Write-Host ('Compile receipt: '+$Matches[0])}
+              }
+              throw ('Private source '+$stage+' compile failed; source and full diagnostics suppressed.')
+            }
+          }
+          & dotnet build 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release -p:OriginalReleaseCandidate=true -p:OriginalReleaseOfflineQa=true --output $out *> $log
+          Check-Compile 'candidate'
+          & dotnet build 'private-source/qa/recovery-tests/OriginalReleaseOffline/OriginalReleaseOffline.csproj' --configuration Release "-p:QaAppAssemblyPath=$(Join-Path $out 'XboxHub.dll')" *> $log
+          Check-Compile 'harness'
+          Write-Host 'XBOX_RELEASE_MANAGED_HARNESS_COMPILE_OK'
