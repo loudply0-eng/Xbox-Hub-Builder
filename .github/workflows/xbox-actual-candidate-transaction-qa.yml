@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: loudply0-eng/Xbox-Hub-for-PC
-          ref: 9020bca5e4a284afdc75beb850369a75aa2269c6
+          ref: 776ab8a53549c2c5517396c9994265bdd8eb510a
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           submodules: false
@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $actual=(git -C private-source rev-parse HEAD).Trim()
-          if($LASTEXITCODE -ne 0 -or $actual -cne '9020bca5e4a284afdc75beb850369a75aa2269c6') { throw 'Private source pin mismatch.' }
+          if($LASTEXITCODE -ne 0 -or $actual -cne '776ab8a53549c2c5517396c9994265bdd8eb510a') { throw 'Private source pin mismatch.' }
           $publish=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-publish'
           $log=Join-Path $env:RUNNER_TEMP 'XboxOriginalShaped-QA-build.log'
           & dotnet publish 'private-source/src/XboxHub.Desktop/XboxHub.Desktop.csproj' --configuration Release --runtime win-x64 --self-contained true -p:OriginalTransactionQa=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false --output $publish *> $log
@@ -139,6 +139,8 @@ jobs:
             if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
             $labels=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'QA invariant failed: [a-zA-Z0-9 ,/-]+') | ForEach-Object Value | Sort-Object -Unique
             if($labels){$labels|ForEach-Object{Write-Host $_}}
+            $types=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'(?<=Unhandled exception\. )System\.[A-Za-z0-9.]+Exception') | ForEach-Object Value | Sort-Object -Unique
+            if($types){Write-Host ('Exception types: '+($types -join ', '))}
             throw 'QA actual candidate transaction failed; raw diagnostics suppressed.'
           }
           $result=Get-Content -LiteralPath $log
