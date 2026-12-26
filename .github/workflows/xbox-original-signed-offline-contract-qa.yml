@@ -1,0 +1,80 @@
+name: Xbox original RSA signed offline contract QA
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/xbox-original-signed-offline-contract-qa.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: xbox-original-signed-offline-contract-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.ref == 'refs/heads/main' && github.actor == 'loudply0-eng'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout pinned QA-only private test source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: 18bcde7c40cec45816d89440f66abec296b5f65a
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Stage exact public original inputs and execute offline verifier only
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:QA_RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'){throw 'Only hosted Windows QA runner.'}
+          $actual=(git -C private-source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne '18bcde7c40cec45816d89440f66abec296b5f65a') { throw 'Private source pin mismatch.' }
+          $root=Join-Path $env:RUNNER_TEMP ('XboxOriginalContractQA-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          [IO.File]::WriteAllText((Join-Path $root '.xbox-offline-contract-qa.synthetic'),'original-0112-public-input-only',[Text.UTF8Encoding]::new($false))
+          # Previously authenticated exact public manifest bytes; no live feed request.
+          $manifest=Join-Path $root 'manifest.json'
+          [IO.File]::WriteAllBytes($manifest,[Convert]::FromBase64String('eyJrZXlJZCI6Inhib3hodWItcnNhMzA3Mi05OTg2MzQ1MDg5Y2MxNTEzIiwicGF5bG9hZCI6ImV5SnpZMmhsYldGV1pYSnphVzl1SWpveExDSndjbTlrZFdOMFNXUWlPaUo0WW05NExXaDFZaTFtYjNJdGNHTWlMQ0pqYUdGdWJtVnNJam9pYzNSaFlteGxJaXdpZG1WeWMybHZiaUk2SWpBdU1TNHhNaUlzSW5KbGJHVmhjMlZUWlhGMVpXNWpaU0k2TkN3aWNHeGhkR1p2Y20waU9pSjNhVzVrYjNkeklpd2lZWEpqYUdsMFpXTjBkWEpsSWpvaWVEWTBJaXdpY0dGamEyRm5aVlZ5YkNJNkltaDBkSEJ6T2k4dmRYQmtZWFJsY3k1dFlXaHRiM1ZrWVd4cWRXOXlZVzU1TG5OMGIzSmxMM04wWVdKc1pTOVlZbTk0U0hWaUxUQXVNUzR4TWkxM2FXNHRlRFkwTG5wcGNDSXNJbkJoWTJ0aFoyVkdiM0p0WVhRaU9pSjZhWEFpTENKd1lXTnJZV2RsVTJsNlpTSTZPVGd4TkRrNU16WXNJbkJoWTJ0aFoyVlRhR0V5TlRZaU9pSXpORE0yT1dRM1pqUmlZemt4TlRFeU1qVTVPVGd5T0dRME9UQXhZMlkxTjJFelpXRTJaR1JtWm1Jd09USTFaalV3T1RFeFlUVTNZelEzTXpGak1XRXdJaXdpYldsdWFXMTFiVlZ3WkdGMFpYSldaWEp6YVc5dUlqb2lNQzR4TGpFeElpd2lkR2wwYkdVaU9pSllZbTk0SUVoMVlpQXdMakV1TVRJaUxDSmtZWFJsSWpvaU1qQXlOaTB4TWkweE1DSXNJbU5vWVc1blpYTWlPbHNpUVhWMGIyMWhkR2xqSUhWd1pHRjBaU0JqYUdWamEzTWdZMkZ1SUdKbElIUjFjbTVsWkNCdmJpQnZjaUJ2Wm1ZZ2FXNGdVMlYwZEdsdVozTXVJaXdpVFdGdWRXRnNJSFZ3WkdGMFpTQmphR1ZqYTNNZ2NtVnRZV2x1SUdGMllXbHNZV0pzWlM0aVhYMD0iLCJzaWduYXR1cmUiOiJMOWV5TWlJaXdRQnVNbnJYMnZCMVBYcGNDa2NLeldnVEhGVFJlbFhCZnFQRmNMN0R0MGhRK2F5Nkdja3lkRjdsUE15Q0tVVTlnemZRNSsxeUxsYTlCUExBTXUzcEVqZzlvZ1dHUjJaTHNZQ2NOdDROUy9jTkwxSW9uR2lJRVYrOFQ5UmFGOHAzQ0V3SXRFTkpNN29PRE9tSUljSzhsNmlqd2RGeCswWDBvcVFzeUpsdStyenRtZThkODZCd0lpdnpGWHlSTllnQkpvUzBkdG4weGU0bkQrZEJOYXhBaGdqSm1NVFU4WTVNNkQ1TTNsK1BKOHpTMnBUeHo2NzZYdXk0Yld5M1NaL1RDWng4ZTU0ZUllQ1RQN0s2Q3ZkbEpBazlMWTNrTjRSZGp2N002MjVEVzhDZHhsaEp4b1M2cnFlMitGQzdVWUVFZWQvcENjS1Q2M0p1YUtWbFVHdFJqejYvN1VjZXRidWNiTmVVTWt1ek1ab1N6NjVTVkNOd2ZBdG0xR1BrUndVc3NsakJqSDBTM0ZnRDFKaVpLWEFjb1FPOWdlbEtmWUFoREcyTm1mMmFWLzM4bDcxQUE5S0lVOXEvQ2UrcVRCU3B2WHJQMTY4aENub2t2VkVKeXJUN2dNRjgvZjR4eFY1a2dXeFg2cENuUEtpbTZyVHpqY1RPVGJ5ZiJ9'))
+          if((Get-Item -LiteralPath $manifest).Length -ne 1332 -or (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -ne '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647'){throw 'Pinned original manifest differs.'}
+          # Only the already-public immutable original release ZIP is retrieved;
+          # the candidate verifier below receives local files, never a URL provider.
+          $zip=Join-Path $root 'XboxHub-0.1.12-win-x64.zip'
+          Add-Type -AssemblyName System.Net.Http
+          $handler=[Net.Http.HttpClientHandler]::new();$handler.AllowAutoRedirect=$false;$handler.UseCookies=$false
+          $client=[Net.Http.HttpClient]::new($handler);$client.Timeout=[TimeSpan]::FromMinutes(3)
+          try{
+            $response=$client.GetAsync([Uri]'https://updates.mahmoudaljuorany.store/stable/XboxHub-0.1.12-win-x64.zip',[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            try {
+              if([int]$response.StatusCode -ne 200){throw 'Public original package HTTP refused.'}
+              if($null -ne $response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -ne 98149936){throw 'Original package length differs.'}
+              $src=$response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$dst=[IO.File]::Open($zip,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+              try {
+                $buf=New-Object byte[] 1048576;$total=0L
+                while(($n=$src.Read($buf,0,$buf.Length)) -gt 0){$total+=$n;if($total -gt 98149936){throw 'Original package exceeded exact size.'};$dst.Write($buf,0,$n)}
+                if($total -ne 98149936){throw 'Original package incomplete.'}
+              }finally{$dst.Dispose();$src.Dispose()}
+            }finally{$response.Dispose()}
+          }finally{$client.Dispose()}
+          if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '34369d7f4bc915122599828d4901cf57a3ea6ddffb0925f50911a57c4731c1a0'){throw 'Original package digest differs.'}
+          $log=Join-Path $env:RUNNER_TEMP 'xbox-original-contract-results.log'
+          & dotnet run --project 'private-source/qa/recovery-tests/OriginalSignedContract/OriginalSignedContract.csproj' --configuration Release -p:OriginalDataPlanQa=true -p:UseAppHost=false -- $root *> $log
+          if($LASTEXITCODE -ne 0) {
+            $codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MSB|NETSDK|MC)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique
+            if($codes){Write-Host ('Compile diagnostic codes: '+($codes -join ', '))}
+            $labels=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'QA invariant failed: [a-zA-Z0-9 ,/-]+') | ForEach-Object Value | Sort-Object -Unique
+            if($labels){$labels | ForEach-Object { Write-Host $_ }}
+            throw 'Offline contract QA failed; no private logs or payload uploaded.'
+          }
+          if(-not(Select-String -LiteralPath $log -Pattern '^XBOX_ORIGINAL_SIGNED_OFFLINE_CONTRACT_ASSERTIONS=51\s*$' -Quiet)){throw 'Expected 51 contract assertions not proven.'}
+          if(-not(Select-String -LiteralPath $log -Pattern '^XBOX_ORIGINAL_SIGNED_OFFLINE_QA_NO_FEED_NO_INSTALL_NO_KEY_ACCESS_NO_PUBLICATION\s*$' -Quiet)){throw 'QA isolation marker absent.'}
+          Write-Host 'XBOX_ORIGINAL_SIGNED_OFFLINE_CONTRACT_ASSERTIONS=51'
+          Write-Host 'XBOX_ORIGINAL_SIGNED_OFFLINE_QA_NO_FEED_NO_INSTALL_NO_KEY_ACCESS_NO_PUBLICATION'
