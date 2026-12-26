@@ -58,10 +58,11 @@ jobs:
               throw ('Private QA UI test failed: '+$mode+'; raw diagnostics suppressed.')
             }
             $result=Get-Content -LiteralPath $log
-            foreach($marker in @('XBOX_ORIGINAL_MUTABLE_STORAGE_QA_MODE='+$mode,'XBOX_ORIGINAL_MUTABLE_STORAGE_QA_ASSERTIONS=46','XBOX_ORIGINAL_MUTABLE_STORAGE_SYNTHETIC_NO_NETWORK_NO_GAME_NO_HELPER_NO_PUBLICATION')){
+            $result | Where-Object {$_ -match '^XBOX_ORIGINAL_MUTABLE_STORAGE_'} | ForEach-Object {Write-Host $_}
+            $requiredMode='XBOX_ORIGINAL_MUTABLE_STORAGE_QA_MODE='+$mode
+            foreach($marker in @($requiredMode,'XBOX_ORIGINAL_MUTABLE_STORAGE_QA_ASSERTIONS=46','XBOX_ORIGINAL_MUTABLE_STORAGE_SYNTHETIC_NO_NETWORK_NO_GAME_NO_HELPER_NO_PUBLICATION')){
               if($result -notcontains $marker){throw 'Receipt assertion mismatch.'}
             }
-            $result | Where-Object {$_ -match '^XBOX_ORIGINAL_MUTABLE_STORAGE_'} | ForEach-Object {Write-Host $_}
           }
           Remove-Item -LiteralPath $log
           Write-Host 'No artifacts or packages uploaded.'
