@@ -261,6 +261,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $script:BuildPhase='INIT'
           $script:BuildLog=$null
+          $locationPushed=$false
           function Need($condition){if(-not $condition){throw 'Fixed QA build refusal.'}}
           function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
           function Build([string]$project,[string]$target,[string[]]$msbuildArgs){
@@ -285,11 +286,27 @@ jobs:
           try {
             $script:BuildPhase='RUNNER'
             Need ($env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows')
-            $script:BuildPhase='SDK_VERSION'
-            Need ((& dotnet --version).Trim() -ceq '10.0.405')
             $script:BuildPhase='WORK_ROOT'
             $root=$env:XBOX_QA_WORK
             Need ([IO.Path]::GetDirectoryName($root) -ieq [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') -and [IO.Path]::GetFileName($root) -cmatch '^XboxStaleOfferNativeWork-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $root -PathType Container))
+            $script:BuildPhase='SDK_PIN_ROOT'
+            $p=$root
+            while($p){ $item=Get-Item -LiteralPath $p -Force;Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint));$p=[IO.Path]::GetDirectoryName($p) }
+            $script:BuildPhase='SDK_PIN_FILE'
+            $globalJson=Join-Path $root 'global.json'
+            $sdkPin=[Text.UTF8Encoding]::new($false).GetBytes('{"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}')
+            $stream=[IO.File]::Open($globalJson,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try {$stream.Write($sdkPin,0,$sdkPin.Length)} finally {$stream.Dispose()}
+            $pinItem=Get-Item -LiteralPath $globalJson -Force
+            Need (-not $pinItem.PSIsContainer -and -not ($pinItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Hash $globalJson) -ceq 'cbf77432b1d3b24fa874c44054941a63f55982763de7996cad828df12486728e')
+            $script:BuildPhase='SDK_PIN_LOCATION'
+            Push-Location -LiteralPath $root
+            $locationPushed=$true
+            Need ((Get-Location).Path -ieq $root)
+            $script:BuildPhase='SDK_VERSION'
+            $sdkVersion=(& dotnet --version 2>$null)
+            Need ($LASTEXITCODE -eq 0 -and @($sdkVersion).Count -eq 1 -and ([string]$sdkVersion).Trim() -ceq '10.0.405')
+            Write-Host 'XBOX_STALE_OFFER_SDK_EXACT_PIN_PASS'
             $script:BuildPhase='NUGET_CONFIG'
             $config=Join-Path $root 'NuGet.Config'
             [IO.File]::WriteAllText($config,'<configuration><packageSources><clear/></packageSources></configuration>',[Text.UTF8Encoding]::new($false))
@@ -323,6 +340,8 @@ jobs:
             Write-Host ('XBOX_STALE_OFFER_BUILD_PHASE_'+$script:BuildPhase)
             if($script:BuildLog){Codes $script:BuildLog}
             throw 'XBOX_STALE_OFFER_BUILD_HOLD'
+          } finally {
+            if($locationPushed){try{Pop-Location}catch{throw 'XBOX_STALE_OFFER_BUILD_LOCATION_HOLD'}}
           }
       - name: Run exact synthetic WPF helper under program-scoped firewall
         shell: pwsh
