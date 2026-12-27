@@ -1,0 +1,438 @@
+name: Xbox durable coordinator synthetic Windows QA
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed exact protected main commit
+        required: true
+        type: string
+      confirm_free:
+        description: Owner verified standard free hosted qualification
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: xbox-durable-coordinator-native-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == 'loudply0-eng' && github.actor_id == '277810005' && github.triggering_actor == 'loudply0-eng' && github.run_attempt == 1 && github.sha == inputs.expected_commit && github.workflow_sha == github.sha && inputs.confirm_free == true
+    runs-on: windows-2025
+    timeout-minutes: 20
+    # Reuse only the existing owner-reviewed main-only synthetic Xbox QA environment after exact owner approval/readback; no new secret or permission.
+    environment: xbox-native-stale-offer-qa
+    env:
+      QA_SOURCE_COMMIT: 'a72c56d75a882ae28c5a079dcf7256ffb00931dd'
+      QA_SOURCE_TREE: 'bbc845a984735cc90af2cb47bfb2c75f4e8fe872'
+    steps:
+      - name: Validate reviewed owner dispatch and source options
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if($env:QA_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:QA_SOURCE_COMMIT -ceq ('0'*40) -or $env:QA_SOURCE_TREE -cne 'bbc845a984735cc90af2cb47bfb2c75f4e8fe872' -or $env:EXPECTED_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_COMMIT -cne $env:GITHUB_SHA -or $env:QA_RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){throw 'XBOX_DURABLE_COORDINATOR_DISPATCH_HOLD'}
+      - name: Record direct auth-shaped temporary name metadata before checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function AuthNameDigest {
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            $dir=$temp
+            while($dir){
+              $item=Get-Item -LiteralPath $dir -Force
+              if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid QA auth metadata root.'}
+              $dir=[IO.Path]::GetDirectoryName($dir)
+            }
+            $uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            $shape='^(?:'+$uuid+'(?:_known_hosts)?|git-credentials-'+$uuid+'\.config)$'
+            [string[]]$names=@(Get-ChildItem -LiteralPath $temp -Force | Where-Object {$_.Name -match $shape} | ForEach-Object {
+              # Metadata only: direct auth-shaped leaf names, type and link flag; never read file contents.
+              $_.Name.ToLowerInvariant()+'|'+[int]$_.PSIsContainer+'|'+[int][bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            })
+            [Array]::Sort($names,[StringComparer]::Ordinal)
+            $payload=[Text.Encoding]::UTF8.GetBytes([string]::Join("`n",$names))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)).ToLowerInvariant()
+          }
+          try {
+            $digest=AuthNameDigest
+            if($digest -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid metadata digest.'}
+            [IO.File]::AppendAllText($env:GITHUB_ENV,('XBOX_QA_AUTH_NAMES_BEFORE='+$digest+"`n"),[Text.UTF8Encoding]::new($false))
+            Write-Host 'XBOX_DURABLE_COORDINATOR_AUTH_METADATA_BEFORE_RECORDED'
+          } catch {throw 'XBOX_DURABLE_COORDINATOR_AUTH_METADATA_HOLD'}
+      - name: Checkout pinned QA-only private preservation branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: ${{ env.QA_SOURCE_COMMIT }}
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Require checkout temporary auth-name metadata closure before source handling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function AuthNameDigest {
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            $dir=$temp
+            while($dir){
+              $item=Get-Item -LiteralPath $dir -Force
+              if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid QA auth metadata root.'}
+              $dir=[IO.Path]::GetDirectoryName($dir)
+            }
+            $uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            $shape='^(?:'+$uuid+'(?:_known_hosts)?|git-credentials-'+$uuid+'\.config)$'
+            [string[]]$names=@(Get-ChildItem -LiteralPath $temp -Force | Where-Object {$_.Name -match $shape} | ForEach-Object {
+              # Metadata only: direct auth-shaped leaf names, type and link flag; never read file contents.
+              $_.Name.ToLowerInvariant()+'|'+[int]$_.PSIsContainer+'|'+[int][bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            })
+            [Array]::Sort($names,[StringComparer]::Ordinal)
+            $payload=[Text.Encoding]::UTF8.GetBytes([string]::Join("`n",$names))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)).ToLowerInvariant()
+          }
+          try {
+            $digest=AuthNameDigest
+            if($env:XBOX_QA_AUTH_NAMES_BEFORE -cnotmatch '^[0-9a-f]{64}$' -or $digest -cne $env:XBOX_QA_AUTH_NAMES_BEFORE){throw 'Checkout temporary auth-name metadata changed.'}
+            Write-Host 'XBOX_DURABLE_COORDINATOR_AUTH_METADATA_AFTER_EXACT_PASS'
+          } catch {throw 'XBOX_DURABLE_COORDINATOR_AUTH_METADATA_HOLD'}
+      - name: Verify exact three synthetic source inputs then remove private checkout
+        shell: pwsh
+        run: |
+          $code=@'
+          import os,subprocess,re,hashlib,stat,uuid
+          from pathlib import Path
+          BASE='08b7f6cec6cded4ae8da96aa6acadaaec798850d'
+          TREE=os.environ['QA_SOURCE_TREE']
+          EXPECTED_TREE='bbc845a984735cc90af2cb47bfb2c75f4e8fe872'
+          EXACT=os.environ['QA_SOURCE_COMMIT']
+          ADDITIONS={'.qa/durable-coordinator-native/SyntheticDurableCoordinator.cs': [25393, '8a737ad3061276c2c466e173a006e51d19a9b98f14c39d05da7aab404a36ee91', '021324c3ef6b8eba6495c9a2c275820a8066b28d'], '.qa/durable-coordinator-native/Program.cs': [19692, '7a16ef417ea43fec12884dc94e1e5a9d9702a33e544dab30d61eb7da8bc30303', 'e62f17c87ed8cb63c1508a1a0e6ea4e1b4305d50'], '.qa/durable-coordinator-native/SyntheticDurableNative.csproj': [743, 'd27629c3caa9bd431e804442b8774008a0466d326777c84230df68ba3bfc20d5', 'fab32e592c8601139765dc29d79b47e6362822e1']}
+          PREFIX='.qa/durable-coordinator-native/'
+          def need(s): 
+              if not s: raise RuntimeError('fixed QA materialization refusal')
+          def plain(p,directory=True):
+              s=p.lstat()
+              need(not(s.st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT))
+              need(p.is_dir() if directory else p.is_file())
+          def ancestry(p):
+              for a in [p,*p.parents]: plain(a)
+          def git(*a):
+              return subprocess.check_output(['git','-C',str(repo),*a],stderr=subprocess.DEVNULL)
+          def oid(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          def pin(b,v):need([len(b),digest(b),oid(b)]==v)
+          def write(path,b):
+              path.parent.mkdir(parents=True,exist_ok=True)
+              ancestry(path.parent)
+              with path.open('xb') as f:f.write(b)
+          try:
+              phase='ENV'
+              need(re.fullmatch('[0-9a-f]{40}',EXACT) and EXACT!='0'*40 and TREE==EXPECTED_TREE)
+              phase='ROOT_ENV'
+              ws=Path(os.environ['GITHUB_WORKSPACE']);temp=Path(os.environ['RUNNER_TEMP'])
+              repo=ws/'private-source'
+              phase='REPO_ANCESTRY'
+              ancestry(repo)
+              phase='TEMP_ANCESTRY'
+              ancestry(temp)
+              phase='CANONICAL'
+              need(repo.resolve()==repo and temp.resolve()==temp)
+              phase='HEAD'
+              need(git('rev-parse','HEAD').decode().strip()==EXACT)
+              phase='TREE'
+              need(git('rev-parse','HEAD^{tree}').decode().strip()==TREE)
+              phase='TREE_READ'
+              rows=git('ls-tree','-r','-z','HEAD').split(b'\0')
+              phase='INVENTORY'
+              files={}
+              for row in rows:
+                  if not row:continue
+                  header,path=row.split(b'\t',1);mode,kind,sha=header.decode().split(' ');name=path.decode()
+                  need(mode=='100644' and kind=='blob' and sha not in ('',None))
+                  need(re.fullmatch(r'[A-Za-z0-9._/-]+',name) and all(part not in ('','.','..') for part in name.split('/')))
+                  need(name not in files);files[name]=sha
+              phase='CLOSURE'
+              need(len(files)==123 and {x for x in files if x.startswith(PREFIX)}==set(ADDITIONS))
+              phase='ADDITION_PINS'
+              for k,v in ADDITIONS.items():need(files[k]==v[2]);pin(git('cat-file','blob',files[k]),v)
+              phase='WORK_ROOT'
+              root=temp/('XboxDurableCoordinatorWork-'+uuid.uuid4().hex)
+              root.mkdir(exist_ok=False);ancestry(root)
+              phase='WORK_REGISTER'
+              with Path(os.environ['GITHUB_ENV']).open('a',encoding='utf-8') as f:f.write('XBOX_QA_WORK='+str(root)+'\n')
+              phase='THREE_SOURCE_WRITE'
+              for k,v in ADDITIONS.items():
+                  b=git('cat-file','blob',files[k]);pin(b,v);write(root/'source'/Path(k).name,b)
+              need({p.name for p in (root/'source').iterdir()}=={Path(k).name for k in ADDITIONS})
+              phase='CHECKOUT_SCAN'
+              # Exact named checkout only; refuse any reparse point before recursive deletion.
+              ancestry(repo)
+              repo_identity=repo.lstat()
+              scanned_files={}
+              def scan_failure(exc):raise exc
+              for parent,dirs,names in os.walk(repo,followlinks=False,onerror=scan_failure):
+                  for n in dirs:plain(Path(parent)/n)
+                  for n in names:
+                      p=Path(parent)/n
+                      plain(p,False)
+                      scanned_files[p]=p.lstat()
+              remove_reason='NONE'
+              phase='CHECKOUT_REMOVE'
+              import shutil
+              readonly_recovered=0
+              def same_identity(a,b):
+                  return a.st_ino!=0 and (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino)
+              def removal_code(func,exc):
+                  op='UNLINK' if func is os.unlink else 'RMDIR' if func is os.rmdir else 'OTHER'
+                  err={5:'ACCESS_DENIED',32:'SHARING_VIOLATION',33:'LOCK_VIOLATION',145:'NOT_EMPTY',2:'FILE_MISSING',3:'PATH_MISSING',206:'PATH_TOO_LONG'}.get(getattr(exc,'winerror',None),'OTHER_OS_ERROR' if isinstance(exc,OSError) else 'OTHER_ERROR')
+                  return op+'_'+err
+              def checked_remove_failure(func,path,exc_info):
+                  global remove_reason,readonly_recovered
+                  exc=exc_info[1]
+                  remove_reason=removal_code(func,exc)
+                  # Only an access-denied unlink of a previously scanned readonly regular file can be retried.
+                  if os.name!='nt' or func is not os.unlink or not isinstance(exc,OSError) or getattr(exc,'winerror',None)!=5:
+                      raise exc
+                  remove_reason='UNLINK_ACCESS_DENIED_READONLY_GUARD'
+                  p=Path(path)
+                  ancestry(repo)
+                  need(repo==ws/'private-source' and repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()))
+                  need(p.is_absolute() and p in scanned_files and p!=repo and repo in p.parents and p.resolve(strict=True)==p)
+                  ancestry(p.parent);plain(p,False)
+                  before=p.lstat();seen=scanned_files[p]
+                  need(same_identity(seen,before) and stat.S_ISREG(before.st_mode) and before.st_nlink==1 and bool(before.st_file_attributes&stat.FILE_ATTRIBUTE_READONLY))
+                  # Windows chmod(S_IWRITE) clears only the readonly attribute; no ACL or directory change.
+                  try:os.chmod(p,stat.S_IWRITE)
+                  except OSError as err:
+                      remove_reason='CHMOD_'+removal_code(None,err).removeprefix('OTHER_');raise
+                  remove_reason='UNLINK_POST_CHMOD_GUARD'
+                  ancestry(repo);ancestry(p.parent);plain(p,False)
+                  after=p.lstat()
+                  need(repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()) and p.resolve(strict=True)==p and same_identity(before,after) and stat.S_ISREG(after.st_mode) and after.st_nlink==1 and not(after.st_file_attributes&stat.FILE_ATTRIBUTE_READONLY))
+                  try:func(p)
+                  except OSError as err:
+                      remove_reason='RETRY_'+removal_code(func,err);raise
+                  readonly_recovered+=1
+                  remove_reason='NONE'
+              remove_reason='ROOT_IDENTITY_GUARD'
+              ancestry(repo)
+              need(repo==ws/'private-source' and repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()))
+              remove_reason='NONE'
+              try:shutil.rmtree(repo,onerror=checked_remove_failure)
+              except OSError as err:
+                  if remove_reason=='NONE':remove_reason='TREE_'+removal_code(None,err).removeprefix('OTHER_')
+                  raise
+              phase='CHECKOUT_ABSENCE'
+              need(not repo.exists() and not (root/'.git').exists())
+              if readonly_recovered:print('XBOX_DURABLE_COORDINATOR_CHECKOUT_READONLY_RECOVERY_USED')
+              print('XBOX_DURABLE_COORDINATOR_SOURCE_MATERIALIZED_AND_GIT_REMOVED')
+          except Exception:
+              print('XBOX_DURABLE_COORDINATOR_MATERIALIZE_HOLD')
+              print('XBOX_DURABLE_COORDINATOR_MATERIALIZE_PHASE_'+phase)
+              if phase=='CHECKOUT_REMOVE':print('XBOX_DURABLE_COORDINATOR_CHECKOUT_REMOVE_REASON_'+remove_reason)
+              raise SystemExit(1)
+          '@
+          $code | python -
+          if($LASTEXITCODE -ne 0){throw 'XBOX_DURABLE_COORDINATOR_MATERIALIZE_HOLD'}
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build only the exact standalone synthetic coordinator harness
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $script:BuildPhase='INIT'
+          $script:BuildLog=$null
+          $locationPushed=$false
+          function Need($condition){if(-not $condition){throw 'Fixed QA build refusal.'}}
+          function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          function Codes([string]$log){
+            try {
+              if(-not (Test-Path -LiteralPath $log -PathType Leaf)){Write-Host 'QA compiler codes: UNAVAILABLE';return}
+              $item=Get-Item -LiteralPath $log -Force
+              if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 2097152){Write-Host 'QA compiler codes: UNAVAILABLE';return}
+              $codes=@([regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MC|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique | Select-Object -First 16)
+              if($codes.Count){Write-Host ('QA compiler codes: '+($codes -join ','))}else{Write-Host 'QA compiler codes: NONE'}
+            } catch {Write-Host 'QA compiler codes: UNAVAILABLE'}
+          }
+          try {
+            $script:BuildPhase='RUNNER'
+            Need ($env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows')
+            $script:BuildPhase='WORK_ROOT'
+            $root=$env:XBOX_QA_WORK
+            Need ([IO.Path]::GetDirectoryName($root) -ieq [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') -and [IO.Path]::GetFileName($root) -cmatch '^XboxDurableCoordinatorWork-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $root -PathType Container))
+            $script:BuildPhase='SDK_PIN_ROOT'
+            $p=$root
+            while($p){$item=Get-Item -LiteralPath $p -Force;Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint));$p=[IO.Path]::GetDirectoryName($p)}
+            $script:BuildPhase='SDK_PIN_FILE'
+            $globalJson=Join-Path $root 'global.json'
+            $sdkPin=[Text.UTF8Encoding]::new($false).GetBytes('{"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}')
+            $stream=[IO.File]::Open($globalJson,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try {$stream.Write($sdkPin,0,$sdkPin.Length)} finally {$stream.Dispose()}
+            $pinItem=Get-Item -LiteralPath $globalJson -Force
+            Need (-not $pinItem.PSIsContainer -and -not ($pinItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Hash $globalJson) -ceq 'cbf77432b1d3b24fa874c44054941a63f55982763de7996cad828df12486728e')
+            $script:BuildPhase='SDK_PIN_LOCATION'
+            Push-Location -LiteralPath $root
+            $locationPushed=$true
+            Need ((Get-Location).Path -ieq $root)
+            $script:BuildPhase='SDK_VERSION'
+            $sdkVersion=(& dotnet --version 2>$null)
+            Need ($LASTEXITCODE -eq 0 -and @($sdkVersion).Count -eq 1 -and ([string]$sdkVersion).Trim() -ceq '10.0.405')
+            Write-Host 'XBOX_DURABLE_COORDINATOR_SDK_EXACT_PIN_PASS'
+            $script:BuildPhase='NO_FEED_CONFIG'
+            $config=Join-Path $root 'NuGet.Config'
+            [IO.File]::WriteAllText($config,'<configuration><packageSources><clear/></packageSources></configuration>',[Text.UTF8Encoding]::new($false))
+            $script:BuildPhase='SOURCE_READBACK'
+            $source=Join-Path $root 'source'
+            Need (@(Get-ChildItem -LiteralPath $source -Force).Count -eq 3)
+            $input=Join-Path $source 'SyntheticDurableCoordinator.cs'
+            $item=Get-Item -LiteralPath $input -Force
+            Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -eq 25393 -and (Hash $input) -ceq '8a737ad3061276c2c466e173a006e51d19a9b98f14c39d05da7aab404a36ee91')
+            $input=Join-Path $source 'Program.cs'
+            $item=Get-Item -LiteralPath $input -Force
+            Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -eq 19692 -and (Hash $input) -ceq '7a16ef417ea43fec12884dc94e1e5a9d9702a33e544dab30d61eb7da8bc30303')
+            $input=Join-Path $source 'SyntheticDurableNative.csproj'
+            $item=Get-Item -LiteralPath $input -Force
+            Need (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -eq 743 -and (Hash $input) -ceq 'd27629c3caa9bd431e804442b8774008a0466d326777c84230df68ba3bfc20d5')
+            $project=Join-Path $source 'SyntheticDurableNative.csproj'
+            $target=Join-Path $root 'built-harness'
+            $script:BuildLog=Join-Path $root ('build-'+[guid]::NewGuid().ToString('N')+'.log')
+            $script:BuildPhase='HARNESS_RESTORE'
+            & dotnet restore $project --configfile $config -p:Configuration=Release -p:UseAppHost=true *> $script:BuildLog
+            if($LASTEXITCODE -ne 0){throw 'No-feed restore refused.'}
+            $script:BuildPhase='HARNESS_BUILD'
+            & dotnet build $project --configuration Release --no-restore --output $target -p:UseAppHost=true *> $script:BuildLog
+            if($LASTEXITCODE -ne 0){throw 'Synthetic QA compile failed.'}
+            $script:BuildLog=$null
+            $script:BuildPhase='HARNESS_CONTRACT'
+            $exe=Join-Path $target 'XboxDurableNativeQA.exe';$dll=Join-Path $target 'XboxDurableNativeQA.dll'
+            Need ((Test-Path -LiteralPath $exe -PathType Leaf) -and (Test-Path -LiteralPath $dll -PathType Leaf) -and (@(Get-ChildItem -LiteralPath $target -Filter '*.exe' -File).Count -eq 1) -and (@(Get-ChildItem -LiteralPath $target -Filter '*.exe' -File)[0].Name -ceq 'XboxDurableNativeQA.exe'))
+            $script:BuildPhase='HASH_EXPORT'
+            $env:XBOX_QA_HARNESS_SHA=Hash $exe;$env:XBOX_QA_HARNESS_DLL_SHA=Hash $dll
+            foreach($name in 'XBOX_QA_HARNESS_SHA','XBOX_QA_HARNESS_DLL_SHA'){[IO.File]::AppendAllText($env:GITHUB_ENV,("$name="+[Environment]::GetEnvironmentVariable($name)+"`n"),[Text.UTF8Encoding]::new($false))}
+            Write-Host 'XBOX_DURABLE_COORDINATOR_SYNTHETIC_BUILD_PASS'
+          } catch {
+            Write-Host ('XBOX_DURABLE_COORDINATOR_BUILD_PHASE_'+$script:BuildPhase)
+            if($script:BuildLog){Codes $script:BuildLog}
+            throw 'XBOX_DURABLE_COORDINATOR_BUILD_HOLD'
+          } finally {
+            if($locationPushed){try{Pop-Location}catch{throw 'XBOX_DURABLE_COORDINATOR_BUILD_LOCATION_HOLD'}}
+          }
+      - name: Run exact standalone synthetic coordinator under program-scoped firewall
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function Need($condition){if(-not $condition){throw 'Fixed native QA refusal.'}}
+          function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $root=$env:XBOX_QA_WORK
+          $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          function ExactTemp([string]$path,[string]$prefix){
+            Need ([IO.Path]::GetDirectoryName($path) -ieq $temp -and [IO.Path]::GetFileName($path) -cmatch ('^'+$prefix+'-[a-f0-9]{32}$'))
+            $p=$path
+            while($p){$item=Get-Item -LiteralPath $p -Force;Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint));$p=[IO.Path]::GetDirectoryName($p)}
+          }
+          function NoFixtureRoots {Need (@(Get-ChildItem -LiteralPath $temp -Force -ErrorAction Stop | Where-Object {$_.Name -cmatch '^XboxDurableCoordinationQa-[a-f0-9]{32}$'}).Count -eq 0)}
+          function NoHarnessProcesses {
+            # Successful complete process inventory, exact process-name metadata only; no broad process termination.
+            Need (@(Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -ceq 'XboxDurableNativeQA'}).Count -eq 0)
+          }
+          $rules=@();$passed=$false;$launched=$false;$terminated=$false;$childrenAbsent=$false
+          try {
+            Need ($env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows')
+            ExactTemp $root 'XboxDurableCoordinatorWork'
+            $exe=Join-Path $root 'built-harness/XboxDurableNativeQA.exe'
+            $dll=Join-Path $root 'built-harness/XboxDurableNativeQA.dll'
+            Need ((Hash $exe) -ceq $env:XBOX_QA_HARNESS_SHA -and (Hash $dll) -ceq $env:XBOX_QA_HARNESS_DLL_SHA)
+            NoFixtureRoots;NoHarnessProcesses
+            $profiles=@(Get-NetFirewallProfile | Sort-Object Name)
+            Need ($profiles.Count -eq 3 -and (($profiles.Name -join '|') -ceq 'Domain|Private|Public') -and (@($profiles | Where-Object Enabled -ne True).Count -eq 0))
+            foreach($direction in 'Inbound','Outbound'){
+              $name='XboxDurableCoordinatorQA-'+[guid]::NewGuid().ToString('N')+'-'+$direction
+              $rules+=@($name)
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Action Block -Enabled True -Profile Any -Program $exe | Out-Null
+              $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $name)
+              Need ($active.Count -eq 1 -and $active[0].Action -eq 'Block' -and $active[0].Enabled -eq 'True' -and $active[0].Direction -eq $direction -and $active[0].Profile -eq 'Any')
+              $filter=@($active | Get-NetFirewallApplicationFilter)
+              Need ($filter.Count -eq 1 -and $filter[0].Program -ieq $exe)
+            }
+            $psi=[Diagnostics.ProcessStartInfo]::new($exe);$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+            $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+            $psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
+            $psi.ArgumentList.Add($temp)
+            $proc=[Diagnostics.Process]::Start($psi)
+            Need ($null -ne $proc);$launched=$true
+            try {
+              $out=$proc.StandardOutput.ReadToEndAsync();$err=$proc.StandardError.ReadToEndAsync()
+              if(-not $proc.WaitForExit(120000)){throw 'Owned harness timeout.'}
+              $terminated=$true
+              Need ($out.Wait(10000) -and $err.Wait(10000))
+              $lines=@($out.Result -split '\r?\n' | Where-Object Length -gt 0)
+              Need ($proc.ExitCode -eq 0 -and $err.Result.Length -eq 0)
+              $expected=@('XBOX_DURABLE_COORDINATOR_PHASE=EXCLUSIVE_ROOT')+@(1..7|ForEach-Object {"XBOX_DURABLE_COORDINATOR_CHECK=$_"})+@('XBOX_DURABLE_COORDINATOR_PHASE=CONSENT_CONSUMPTION')+@(8..53|ForEach-Object {"XBOX_DURABLE_COORDINATOR_CHECK=$_"})+@('XBOX_DURABLE_COORDINATOR_PHASE=SHARED_TRANSACTION')+@(54..117|ForEach-Object {"XBOX_DURABLE_COORDINATOR_CHECK=$_"})+@('XBOX_DURABLE_COORDINATOR_PHASE=PRIOR_GAME_RISK')+@(118..132|ForEach-Object {"XBOX_DURABLE_COORDINATOR_CHECK=$_"})+@('XBOX_DURABLE_COORDINATOR_ASSERTIONS=132','XBOX_DURABLE_COORDINATOR_PASS_SYNTHETIC_NO_APP_NO_HELPER_NO_RELEASE')
+              Need ($lines.Count -eq 138 -and (($lines -join '|') -ceq ($expected -join '|')))
+              NoHarnessProcesses;$childrenAbsent=$true
+              NoFixtureRoots
+              Need ((Hash $exe) -ceq $env:XBOX_QA_HARNESS_SHA -and (Hash $dll) -ceq $env:XBOX_QA_HARNESS_DLL_SHA)
+              $lines | ForEach-Object {Write-Host $_}
+              $passed=$true
+            } finally {
+              try {if(-not $terminated){if(-not $proc.HasExited){$proc.Kill()};$terminated=$proc.WaitForExit(10000)}} finally {$proc.Dispose()}
+            }
+          } catch {throw 'XBOX_DURABLE_COORDINATOR_NATIVE_HOLD'}
+          finally {
+            if($launched -and $terminated -and -not $childrenAbsent){try{NoHarnessProcesses;$childrenAbsent=$true}catch{}}
+            if($launched -and (-not $terminated -or -not $childrenAbsent)){[IO.File]::AppendAllText($env:GITHUB_ENV,"XBOX_QA_PROCESS_HOLD=1`n",[Text.UTF8Encoding]::new($false));throw 'XBOX_DURABLE_COORDINATOR_OWNED_PROCESS_UNCONFIRMED_HOLD'}
+            try {
+              foreach($name in $rules){
+                Need ($name -cmatch '^XboxDurableCoordinatorQA-[a-f0-9]{32}-(Inbound|Outbound)$')
+                $persistent=@(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                Need ($persistent.Count -le 1 -and $active.Count -le 1)
+                if($persistent.Count -eq 1){Remove-NetFirewallRule -PolicyStore PersistentStore -Name $name -ErrorAction Stop}
+                $persistent=@(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                Need ($persistent.Count -eq 0 -and $active.Count -eq 0)
+              }
+            } catch {throw 'XBOX_DURABLE_COORDINATOR_FIREWALL_CLEANUP_HOLD'}
+            # Do not delete unexpected/partial fixture roots. The harness must prove its own cleanup.
+          }
+          Need $passed
+          Write-Host 'XBOX_DURABLE_COORDINATOR_NATIVE_OUTER_AND_CLEANUP_PASS'
+      - name: Check and remove only the fresh isolated work root
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          try {
+            if($env:XBOX_QA_PROCESS_HOLD -ceq '1'){throw 'Owned process not confirmed; preserve work and firewall.'}
+            $checkout=Join-Path $env:GITHUB_WORKSPACE 'private-source'
+            if(Test-Path -LiteralPath $checkout){
+              if([IO.Path]::GetDirectoryName($checkout) -ine [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\') -or [IO.Path]::GetFileName($checkout) -cne 'private-source'){throw 'Invalid checkout cleanup scope.'}
+              $p=$checkout
+              while($p){$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid checkout cleanup directory.'};$p=[IO.Path]::GetDirectoryName($p)}
+              if(@(Get-ChildItem -LiteralPath $checkout -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Invalid checkout cleanup tree.'}
+              Remove-Item -LiteralPath $checkout -Recurse -Force
+              if(Test-Path -LiteralPath $checkout){throw 'Checkout cleanup incomplete.'}
+            }
+            $root=$env:XBOX_QA_WORK
+            if(-not $root){return}
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            if([IO.Path]::GetDirectoryName($root) -ine $temp -or [IO.Path]::GetFileName($root) -cnotmatch '^XboxDurableCoordinatorWork-[a-f0-9]{32}$'){throw 'Invalid cleanup scope.'}
+            if(Test-Path -LiteralPath $root){
+              $p=$root
+              while($p){$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid cleanup directory.'};$p=[IO.Path]::GetDirectoryName($p)}
+              if(@(Get-ChildItem -LiteralPath $root -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Invalid cleanup tree.'}
+              Remove-Item -LiteralPath $root -Recurse -Force
+            }
+            if(Test-Path -LiteralPath $root){throw 'Cleanup incomplete.'}
+            Write-Host 'XBOX_DURABLE_COORDINATOR_WORK_CLEANUP_PASS'
+          } catch {throw 'XBOX_DURABLE_COORDINATOR_CLEANUP_HOLD'}
