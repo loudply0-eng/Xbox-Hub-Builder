@@ -130,14 +130,24 @@ jobs:
               ancestry(path.parent)
               with path.open('xb') as f:f.write(b)
           try:
+              phase='ENV'
               need(os.environ['QA_SOURCE_COMMIT']==EXACT and re.fullmatch('[0-9a-f]{40}',EXACT) and EXACT!='0'*40)
+              phase='ROOT_ENV'
               ws=Path(os.environ['GITHUB_WORKSPACE']);temp=Path(os.environ['RUNNER_TEMP'])
               repo=ws/'private-source'
-              ancestry(repo);ancestry(temp)
+              phase='REPO_ANCESTRY'
+              ancestry(repo)
+              phase='TEMP_ANCESTRY'
+              ancestry(temp)
+              phase='CANONICAL'
               need(repo.resolve()==repo and temp.resolve()==temp)
+              phase='HEAD'
               need(git('rev-parse','HEAD').decode().strip()==EXACT)
+              phase='TREE'
               need(git('rev-parse','HEAD^{tree}').decode().strip()==TREE)
+              phase='TREE_READ'
               rows=git('ls-tree','-r','-z','HEAD').split(b'\0')
+              phase='INVENTORY'
               files={}
               for row in rows:
                   if not row:continue
@@ -145,32 +155,45 @@ jobs:
                   need(mode=='100644' and kind=='blob' and sha not in ('',None))
                   need(re.fullmatch(r'[A-Za-z0-9._/-]+',name) and all(part not in ('','.','..') for part in name.split('/')))
                   need(name not in files);files[name]=sha
+              phase='CLOSURE'
               need(len(files)==134 and {x for x in files if x.startswith(PREFIX)}==set(ADDITIONS))
+              phase='ADDITION_PINS'
               for k,v in ADDITIONS.items():need(files[k]==v[2]);pin(git('cat-file','blob',files[k]),v)
+              phase='BASE_PINS'
               for k,v in BASECHECKS.items():need(files[k]==v[2]);pin(git('cat-file','blob',files[k]),v)
+              phase='WORK_ROOT'
               root=temp/('XboxStaleOfferNativeWork-'+uuid.uuid4().hex)
               root.mkdir(exist_ok=False);ancestry(root)
+              phase='WORK_REGISTER'
               with Path(os.environ['GITHUB_ENV']).open('a',encoding='utf-8') as f:f.write('XBOX_QA_WORK='+str(root)+'\n')
+              phase='APP_CLOSURE'
               app=[p for p in files if p.startswith('src/XboxHub.Desktop/') or p=='src/Shared/HubStorage.cs']
               need(len(app)>25 and all(p not in OVERLAYS or OVERLAYS[p] in ADDITIONS for p in app))
+              phase='APP_WRITE'
               for p in app:
                   source=OVERLAYS.get(p,p);b=git('cat-file','blob',files[source]);need(oid(b)==files[source])
                   write(root/p,b)
+              phase='ANCHOR_WRITE'
               for p in ('qa/recovery-tests/OriginalReleaseVersionAnchor/Program.cs','qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj'):
                   b=git('cat-file','blob',files[p]);pin(b,BASECHECKS[p]);write(root/'anchor'/Path(p).name,b)
+              phase='HARNESS_WRITE'
               for p in ('Program.cs','StaleOfferNative.csproj','authentic-original-0112-manifest.json'):
                   key=PREFIX+'qa/'+p;b=git('cat-file','blob',files[key]);pin(b,ADDITIONS[key]);write(root/('harness' if p.endswith(('.cs','.csproj')) else 'manifest')/p,b)
+              phase='CHECKOUT_SCAN'
               # Exact named checkout only; refuse any reparse point before recursive deletion.
               ancestry(repo)
               for parent,dirs,names in os.walk(repo,followlinks=False):
                   for n in dirs:plain(Path(parent)/n)
                   for n in names:plain(Path(parent)/n,False)
+              phase='CHECKOUT_REMOVE'
               import shutil
               shutil.rmtree(repo)
+              phase='CHECKOUT_ABSENCE'
               need(not repo.exists() and not (root/'.git').exists())
               print('XBOX_STALE_OFFER_SOURCE_MATERIALIZED_AND_GIT_REMOVED')
           except Exception:
               print('XBOX_STALE_OFFER_MATERIALIZE_HOLD')
+              print('XBOX_STALE_OFFER_MATERIALIZE_PHASE_'+phase)
               raise SystemExit(1)
           '@
           $code | python -
