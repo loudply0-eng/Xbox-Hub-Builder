@@ -1,0 +1,352 @@
+name: Xbox stale offer actual WPF synthetic qualification
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed exact protected main commit
+        required: true
+        type: string
+      confirm_free:
+        description: Owner verified standard free hosted qualification
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: xbox-stale-offer-native-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'loudply0-eng/Xbox-Hub-Builder' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == 'loudply0-eng' && github.actor_id == '277810005' && github.triggering_actor == 'loudply0-eng' && github.run_attempt == 1 && github.sha == inputs.expected_commit && github.workflow_sha == github.sha && inputs.confirm_free == true
+    runs-on: windows-2025
+    timeout-minutes: 20
+    # Proposed dedicated environment; create and independently verify main-only, owner reviewer and no bypass BEFORE merge. Never reuse historical Oracle ingress.
+    environment: xbox-native-stale-offer-qa
+    env:
+      QA_SOURCE_COMMIT: '4212d70438d1bae80db0275a1d4ed54bc2fb32b7'
+    steps:
+      - name: Validate reviewed owner dispatch and source options
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if($env:QA_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:QA_SOURCE_COMMIT -ceq ('0'*40) -or $env:EXPECTED_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_COMMIT -cne $env:GITHUB_SHA -or $env:QA_RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){throw 'XBOX_STALE_OFFER_DISPATCH_HOLD'}
+      - name: Record direct auth-shaped temporary name metadata before checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function AuthNameDigest {
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            $dir=$temp
+            while($dir){
+              $item=Get-Item -LiteralPath $dir -Force
+              if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid QA auth metadata root.'}
+              $dir=[IO.Path]::GetDirectoryName($dir)
+            }
+            $uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            $shape='^(?:'+$uuid+'(?:_known_hosts)?|git-credentials-'+$uuid+'\.config)$'
+            [string[]]$names=@(Get-ChildItem -LiteralPath $temp -Force | Where-Object {$_.Name -match $shape} | ForEach-Object {
+              # Metadata only: direct auth-shaped leaf names, type and link flag; never read file contents.
+              $_.Name.ToLowerInvariant()+'|'+[int]$_.PSIsContainer+'|'+[int][bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            })
+            [Array]::Sort($names,[StringComparer]::Ordinal)
+            $payload=[Text.Encoding]::UTF8.GetBytes([string]::Join("`n",$names))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)).ToLowerInvariant()
+          }
+          try {
+            $digest=AuthNameDigest
+            if($digest -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid metadata digest.'}
+            [IO.File]::AppendAllText($env:GITHUB_ENV,('XBOX_QA_AUTH_NAMES_BEFORE='+$digest+"`n"),[Text.UTF8Encoding]::new($false))
+            Write-Host 'XBOX_STALE_OFFER_AUTH_METADATA_BEFORE_RECORDED'
+          } catch {throw 'XBOX_STALE_OFFER_AUTH_METADATA_HOLD'}
+      - name: Checkout pinned QA-only private preservation branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: loudply0-eng/Xbox-Hub-for-PC
+          ref: ${{ env.QA_SOURCE_COMMIT }}
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+          path: private-source
+      - name: Require checkout temporary auth-name metadata closure before source handling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          function AuthNameDigest {
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            $dir=$temp
+            while($dir){
+              $item=Get-Item -LiteralPath $dir -Force
+              if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid QA auth metadata root.'}
+              $dir=[IO.Path]::GetDirectoryName($dir)
+            }
+            $uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            $shape='^(?:'+$uuid+'(?:_known_hosts)?|git-credentials-'+$uuid+'\.config)$'
+            [string[]]$names=@(Get-ChildItem -LiteralPath $temp -Force | Where-Object {$_.Name -match $shape} | ForEach-Object {
+              # Metadata only: direct auth-shaped leaf names, type and link flag; never read file contents.
+              $_.Name.ToLowerInvariant()+'|'+[int]$_.PSIsContainer+'|'+[int][bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            })
+            [Array]::Sort($names,[StringComparer]::Ordinal)
+            $payload=[Text.Encoding]::UTF8.GetBytes([string]::Join("`n",$names))
+            return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)).ToLowerInvariant()
+          }
+          try {
+            $digest=AuthNameDigest
+            if($env:XBOX_QA_AUTH_NAMES_BEFORE -cnotmatch '^[0-9a-f]{64}$' -or $digest -cne $env:XBOX_QA_AUTH_NAMES_BEFORE){throw 'Checkout temporary auth-name metadata changed.'}
+            Write-Host 'XBOX_STALE_OFFER_AUTH_METADATA_AFTER_EXACT_PASS'
+          } catch {throw 'XBOX_STALE_OFFER_AUTH_METADATA_HOLD'}
+      - name: Verify exact source tree and materialize bounded inputs then remove checkout
+        shell: pwsh
+        run: |
+          $code=@'
+          import os,subprocess,re,hashlib,stat,uuid
+          from pathlib import Path
+          BASE='08b7f6cec6cded4ae8da96aa6acadaaec798850d'
+          TREE='e61d2cf6698be3d83e9dcfd93a197d936151c34d'
+          EXACT=os.environ['QA_SOURCE_COMMIT']
+          ADDITIONS={'.qa/stale-offer-native/overlay/MainWindow.xaml.cs': [52738, 'c4dfcdf68164153dfd9025bd7418107a9fcc6c2f8f99c924d3b706009f8c5b6c', '2084aa1e6f6545131ce8b2b97b1f2460e6dfc823'], '.qa/stale-offer-native/overlay/App.xaml.cs': [1183, '2ceef1e06764148d979635e40a80c9f816152f45f37d6e3d5174e57a3e1f6b52', '47d18e3a9bd35ed040046f67ab340c257b29c6db'], '.qa/stale-offer-native/overlay/UpdateService.cs': [32274, '00415394b5a6f8dc93cec45382e0fb14a4ec00549e8471ef655c85802ddf1012', '4a221c23065c6f53df450ebdd5c681f95e1b5189'], '.qa/stale-offer-native/overlay/UpdateInstallerService.cs': [12577, 'e147079cb84eb9c1194f1bb0092a74a726a2df0ad9839a8fd3e7a84ed9fa7228', '0671536379de1ef02b8f45bb41fde000997f8c2f'], '.qa/stale-offer-native/overlay/XboxHub.Desktop.csproj': [6148, 'dd19cec3309bc8b26c47e2c5260fcb008725ebc894041599a85eb35e9a7fad09', '9bcd271999644c8eb7479dc8b38443c314f5f356'], '.qa/stale-offer-native/qa/Program.cs': [27467, '4fea37e6986007d4cd588cef60e7089b3f89e6bce32328cb488e9e00464c09e1', 'ab5d6dd9849b18b8ba904170b38c182ca98cac8f'], '.qa/stale-offer-native/qa/StaleOfferNative.csproj': [897, '790f5948486ca6d2d53145096cbd24fe863084839c2253dff8bfaedf15934f7a', 'b66e36a226eecbf0fd99b13a39e324b0e849c21d'], '.qa/stale-offer-native/qa/authentic-original-0112-manifest.json': [1332, '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647', '3105dc4b8cb9066d0db618209a7ae1ba6410561a'], '.qa/stale-offer-native/MainWindow.r2.cs': [48819, '6ea3e2ff3d17a2ad95e679458c00bc5b22c1f64adac06ee59c884a4230765a13', '5dcbd7f680f588478575f5c955209c11aba8a850'], '.qa/stale-offer-native/qa-only-overlay.patch': [9284, 'e9aac524908f18fb5c654ebef3d06eee52e3602f11d89c39f9244a96643e25ec', 'ac54e13b2e93473559ef1d9796ea4d0635987878'], '.qa/stale-offer-native/invalidate-stale-offer.patch': [8604, 'd28f6e544dd8f86427de06a0bf404a7f046aed3beb90c67c6b72669804800280', '46578984016660428f10f7d596f7672cd7033700'], '.qa/stale-offer-native/overlay-source-pins.json': [2671, 'b3b7b6b3ca9d8f51b2baee157e54fe79b32b8e96bd6d720b540445cc3c461906', '25fec9c90c14a6b8897110bf088e3823f89f8376'], '.qa/stale-offer-native/reference-pins.json': [1416, '775979619db69ff2b477227d88e6e479357b6b1de3c0fb3ac313d4b66d42bb6b', '7a62f818e41e5be50a0e529ddb69e629addab248'], '.qa/stale-offer-native/QA_RUNNER_PLAN.md': [9325, 'c33d60c8e076fb1f06a405e72a6e22055330f078e1ada30e073c3cee2680788b', '02a8c31d536f428ec633696bae62930ea7f1a782']}
+          BASECHECKS={'qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj': [363, '0e1e7f00fec1c44c7c64bef19d66c5fe38f9ddaf785de601a6862d74974d456f', '58c9a25b851d7a8739cabbd9240d45e7b56b1e5f'], 'qa/recovery-tests/OriginalReleaseVersionAnchor/Program.cs': [81, 'd16702ea9a9c6e2944a04129aaddb3429f25a8e6794d3b91b21bf71a315c760a', '1d1c5b9c8faa50c9dbaa84ae95e536398de0711c'], 'src/XboxHub.Desktop/MainWindow.xaml': [33739, '9890a79b2122f40caa538d108f2b643b1d444a7851df1a1de95afb701a05ff0f', '3526d5be1e01d1f59edf2cb9e41ead5a3d3f777c'], 'src/XboxHub.Desktop/App.xaml': [5987, '13b4152073f401064230d3e730d348bf745bc87ad799ed9e8ac5ba0f89c5e0bf', '734c8f6d54ee93e1345cc5810f70d44740ac1902'], 'src/XboxHub.Desktop/Services/UpdateConfiguration.cs': [1806, '114ccaea512644260ec933596b5b720598edc264b8e493dd29307ca4c031ad6a', '153a548d3a0dd915a09a6cff2464abbe38ba7aa1'], 'src/XboxHub.Desktop/MainWindow.xaml.cs': [46641, '1ad53870f50be2478e83e78860a21e3ac1090e01940e0a6092d9403e2eff34e0', '326464d6632480c174b844f4991563850374936f'], 'src/XboxHub.Desktop/App.xaml.cs': [1044, '8a8d73356f856b241890f00a824e75bcaf33af795e15754d9c689d0e94e31cd0', 'dadddd76f94dd7099935043098c748ed0a507b3d'], 'src/XboxHub.Desktop/Services/UpdateService.cs': [32167, 'ede2dd61fc27fef08e55c55a9ebc80396cc904aca9500a1e6abac82bb5075675', 'd24906706c8841577858c28a2daeb49fd5d85f0f'], 'src/XboxHub.Desktop/Services/UpdateInstallerService.cs': [12429, 'fb1c49481ad2024c960d76fe38cd7b7b237659e2d84839525381da6a760a42db', '2d026cd5c6298ba9aba0b8d6fa5d2e855ffcba13'], 'src/XboxHub.Desktop/XboxHub.Desktop.csproj': [4941, 'b5c8a6eda0715973d69e216519617a364b3b7bff3e10a8bdf8b18805ad9a35fd', '799f732c78fd3a72e6afd35ec774e168115739cd']}
+          OVERLAYS={'src/XboxHub.Desktop/MainWindow.xaml.cs': '.qa/stale-offer-native/overlay/MainWindow.xaml.cs', 'src/XboxHub.Desktop/App.xaml.cs': '.qa/stale-offer-native/overlay/App.xaml.cs', 'src/XboxHub.Desktop/Services/UpdateService.cs': '.qa/stale-offer-native/overlay/UpdateService.cs', 'src/XboxHub.Desktop/Services/UpdateInstallerService.cs': '.qa/stale-offer-native/overlay/UpdateInstallerService.cs', 'src/XboxHub.Desktop/XboxHub.Desktop.csproj': '.qa/stale-offer-native/overlay/XboxHub.Desktop.csproj'}
+          PREFIX='.qa/stale-offer-native/'
+          def need(s): 
+              if not s: raise RuntimeError('fixed QA materialization refusal')
+          def plain(p,directory=True):
+              s=p.lstat()
+              need(not(s.st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT))
+              need(p.is_dir() if directory else p.is_file())
+          def ancestry(p):
+              for a in [p,*p.parents]: plain(a)
+          def git(*a):
+              return subprocess.check_output(['git','-C',str(repo),*a],stderr=subprocess.DEVNULL)
+          def oid(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          def pin(b,v):need([len(b),digest(b),oid(b)]==v)
+          def write(path,b):
+              path.parent.mkdir(parents=True,exist_ok=True)
+              ancestry(path.parent)
+              with path.open('xb') as f:f.write(b)
+          try:
+              need(os.environ['QA_SOURCE_COMMIT']==EXACT and re.fullmatch('[0-9a-f]{40}',EXACT) and EXACT!='0'*40)
+              ws=Path(os.environ['GITHUB_WORKSPACE']);temp=Path(os.environ['RUNNER_TEMP'])
+              repo=ws/'private-source'
+              ancestry(repo);ancestry(temp)
+              need(repo.resolve()==repo and temp.resolve()==temp)
+              need(git('rev-parse','HEAD').decode().strip()==EXACT)
+              need(git('rev-parse','HEAD^{tree}').decode().strip()==TREE)
+              rows=git('ls-tree','-r','-z','HEAD').split(b'\0')
+              files={}
+              for row in rows:
+                  if not row:continue
+                  header,path=row.split(b'\t',1);mode,kind,sha=header.decode().split(' ');name=path.decode()
+                  need(mode=='100644' and kind=='blob' and sha not in ('',None))
+                  need(re.fullmatch(r'[A-Za-z0-9._/-]+',name) and all(part not in ('','.','..') for part in name.split('/')))
+                  need(name not in files);files[name]=sha
+              need(len(files)==134 and {x for x in files if x.startswith(PREFIX)}==set(ADDITIONS))
+              for k,v in ADDITIONS.items():need(files[k]==v[2]);pin(git('cat-file','blob',files[k]),v)
+              for k,v in BASECHECKS.items():need(files[k]==v[2]);pin(git('cat-file','blob',files[k]),v)
+              root=temp/('XboxStaleOfferNativeWork-'+uuid.uuid4().hex)
+              root.mkdir(exist_ok=False);ancestry(root)
+              with Path(os.environ['GITHUB_ENV']).open('a',encoding='utf-8') as f:f.write('XBOX_QA_WORK='+str(root)+'\n')
+              app=[p for p in files if p.startswith('src/XboxHub.Desktop/') or p=='src/Shared/HubStorage.cs']
+              need(len(app)>25 and all(p not in OVERLAYS or OVERLAYS[p] in ADDITIONS for p in app))
+              for p in app:
+                  source=OVERLAYS.get(p,p);b=git('cat-file','blob',files[source]);need(oid(b)==files[source])
+                  write(root/p,b)
+              for p in ('qa/recovery-tests/OriginalReleaseVersionAnchor/Program.cs','qa/recovery-tests/OriginalReleaseVersionAnchor/VersionAnchor.csproj'):
+                  b=git('cat-file','blob',files[p]);pin(b,BASECHECKS[p]);write(root/'anchor'/Path(p).name,b)
+              for p in ('Program.cs','StaleOfferNative.csproj','authentic-original-0112-manifest.json'):
+                  key=PREFIX+'qa/'+p;b=git('cat-file','blob',files[key]);pin(b,ADDITIONS[key]);write(root/('harness' if p.endswith(('.cs','.csproj')) else 'manifest')/p,b)
+              # Exact named checkout only; refuse any reparse point before recursive deletion.
+              ancestry(repo)
+              for parent,dirs,names in os.walk(repo,followlinks=False):
+                  for n in dirs:plain(Path(parent)/n)
+                  for n in names:plain(Path(parent)/n,False)
+              import shutil
+              shutil.rmtree(repo)
+              need(not repo.exists() and not (root/'.git').exists())
+              print('XBOX_STALE_OFFER_SOURCE_MATERIALIZED_AND_GIT_REMOVED')
+          except Exception:
+              print('XBOX_STALE_OFFER_MATERIALIZE_HOLD')
+              raise SystemExit(1)
+          '@
+          $code | python -
+          if($LASTEXITCODE -ne 0){throw 'XBOX_STALE_OFFER_MATERIALIZE_HOLD'}
+      - name: Setup pinned .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build only the synthetic managed app, never-run anchor and qualification harness
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function Need($condition){if(-not $condition){throw 'Fixed QA build refusal.'}}
+          function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          function Build([string]$project,[string]$target,[string[]]$msbuildArgs){
+            $log=Join-Path $env:XBOX_QA_WORK ('build-'+[guid]::NewGuid().ToString('N')+'.log')
+            & dotnet restore $project --configfile $config -p:Configuration=Release @msbuildArgs *> $log
+            if($LASTEXITCODE -ne 0){Codes $log;throw 'No-feed restore refused.'}
+            & dotnet build $project --configuration Release --no-restore --output $target @msbuildArgs *> $log
+            if($LASTEXITCODE -ne 0){Codes $log;throw 'Synthetic QA compile failed.'}
+          }
+          function Codes([string]$log){$codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MC|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique;if($codes){Write-Host ('QA compiler codes: '+($codes -join ','))}}
+          try {
+            Need ($env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows')
+            Need ((& dotnet --version).Trim() -ceq '10.0.405')
+            $root=$env:XBOX_QA_WORK
+            Need ([IO.Path]::GetDirectoryName($root) -ieq [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') -and [IO.Path]::GetFileName($root) -cmatch '^XboxStaleOfferNativeWork-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $root -PathType Container))
+            $config=Join-Path $root 'NuGet.Config'
+            [IO.File]::WriteAllText($config,'<configuration><packageSources><clear/></packageSources></configuration>',[Text.UTF8Encoding]::new($false))
+            $app=Join-Path $root 'built-app';$anchor=Join-Path $root 'built-anchor';$harness=Join-Path $root 'built-harness'
+            Build (Join-Path $root 'src/XboxHub.Desktop/XboxHub.Desktop.csproj') $app @('-p:OriginalProductionIntent=true','-p:OriginalStaleOfferNativeQa=true','-p:UseAppHost=false')
+            $appDll=Join-Path $app 'XboxHub.dll'
+            Need ((Test-Path -LiteralPath $appDll -PathType Leaf) -and (@(Get-ChildItem -LiteralPath $app -Filter '*.exe' -File).Count -eq 0))
+            Build (Join-Path $root 'anchor/VersionAnchor.csproj') $anchor @('-p:UseAppHost=true','-p:RuntimeIdentifier=win-x64','-p:SelfContained=false')
+            $anchorExe=Join-Path $anchor 'XboxHub.exe'
+            Need ((Test-Path -LiteralPath $anchorExe -PathType Leaf) -and [Diagnostics.FileVersionInfo]::GetVersionInfo($anchorExe).ProductVersion -ceq '0.1.11')
+            Build (Join-Path $root 'harness/StaleOfferNative.csproj') $harness @("-p:QaAppAssemblyPath=$appDll",'-p:UseAppHost=true')
+            $harnessExe=Join-Path $harness 'XboxStaleOfferNativeQA.exe'
+            $harnessDll=Join-Path $harness 'XboxStaleOfferNativeQA.dll'
+            Need ((Test-Path -LiteralPath $harnessExe -PathType Leaf) -and (Test-Path -LiteralPath $harnessDll -PathType Leaf) -and (Hash (Join-Path $harness 'XboxHub.dll')) -ceq (Hash $appDll) -and (@(Get-ChildItem -LiteralPath $harness -Filter '*.exe' -File).Count -eq 1) -and (@(Get-ChildItem -LiteralPath $harness -Filter '*.exe' -File)[0].Name -ceq 'XboxStaleOfferNativeQA.exe'))
+            $env:XBOX_QA_HARNESS_SHA=Hash $harnessExe
+            $env:XBOX_QA_HARNESS_DLL_SHA=Hash $harnessDll
+            $env:XBOX_QA_APP_SHA=Hash $appDll
+            $env:XBOX_QA_ANCHOR_SHA=Hash $anchorExe
+            foreach($name in 'XBOX_QA_HARNESS_SHA','XBOX_QA_HARNESS_DLL_SHA','XBOX_QA_APP_SHA','XBOX_QA_ANCHOR_SHA'){[IO.File]::AppendAllText($env:GITHUB_ENV,("$name="+[Environment]::GetEnvironmentVariable($name)+"`n"),[Text.UTF8Encoding]::new($false))}
+            Write-Host 'XBOX_STALE_OFFER_THREE_SYNTHETIC_BUILDS_PASS'
+          } catch {throw 'XBOX_STALE_OFFER_BUILD_HOLD'}
+      - name: Run exact synthetic WPF helper under program-scoped firewall
+        shell: pwsh
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function Need($condition){if(-not $condition){throw 'Fixed native QA refusal.'}}
+          function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $root=$env:XBOX_QA_WORK
+          $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          function ExactTemp([string]$path,[string]$prefix){
+            Need ([IO.Path]::GetDirectoryName($path) -ieq $temp -and [IO.Path]::GetFileName($path) -cmatch ('^'+$prefix+'-[a-f0-9]{32}$'))
+            $p=$path
+            while($p){$item=Get-Item -LiteralPath $p -Force;Need ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint));$p=[IO.Path]::GetDirectoryName($p)}
+          }
+          $fixture=Join-Path $temp ('XboxStaleOfferNativeQA-'+[guid]::NewGuid().ToString('N'))
+          $inputs=Join-Path $temp ('XboxStaleOfferNativeInputs-'+[guid]::NewGuid().ToString('N'))
+          $rules=@()
+          $passed=$false
+          $launched=$false
+          $terminated=$false
+          try {
+            ExactTemp $root 'XboxStaleOfferNativeWork'
+            $exe=Join-Path $root 'built-harness/XboxStaleOfferNativeQA.exe'
+            $dll=Join-Path $root 'built-harness/XboxStaleOfferNativeQA.dll'
+            $app=Join-Path $root 'built-harness/XboxHub.dll'
+            $anchor=Join-Path $root 'built-anchor/XboxHub.exe'
+            Need ((Hash $exe) -ceq $env:XBOX_QA_HARNESS_SHA -and (Hash $dll) -ceq $env:XBOX_QA_HARNESS_DLL_SHA -and (Hash $app) -ceq $env:XBOX_QA_APP_SHA -and (Hash $anchor) -ceq $env:XBOX_QA_ANCHOR_SHA)
+            Need (-not (Test-Path -LiteralPath $fixture) -and -not (Test-Path -LiteralPath $inputs))
+            [IO.Directory]::CreateDirectory($fixture)|Out-Null
+            [IO.Directory]::CreateDirectory($inputs)|Out-Null
+            ExactTemp $fixture 'XboxStaleOfferNativeQA'
+            ExactTemp $inputs 'XboxStaleOfferNativeInputs'
+            $manifest=Join-Path $inputs 'authentic-original-0112-manifest.json'
+            $anchorCopy=Join-Path $inputs 'VersionAnchor.exe'
+            [IO.File]::Copy((Join-Path $root 'manifest/authentic-original-0112-manifest.json'),$manifest,$false)
+            [IO.File]::Copy($anchor,$anchorCopy,$false)
+            Need ((Get-Item -LiteralPath $manifest).Length -eq 1332 -and (Hash $manifest) -ceq '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647' -and (Hash $anchorCopy) -ceq $env:XBOX_QA_ANCHOR_SHA)
+            $profiles=@(Get-NetFirewallProfile | Sort-Object Name)
+            Need ($profiles.Count -eq 3 -and (($profiles.Name -join '|') -ceq 'Domain|Private|Public') -and (@($profiles | Where-Object Enabled -ne True).Count -eq 0))
+            foreach($direction in 'Inbound','Outbound'){
+              $name='XboxStaleOfferNativeQA-'+[guid]::NewGuid().ToString('N')+'-'+$direction
+              $rules+=@($name)
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Action Block -Enabled True -Profile Any -Program $exe | Out-Null
+              $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $name)
+              Need ($active.Count -eq 1 -and $active[0].Action -eq 'Block' -and $active[0].Enabled -eq 'True' -and $active[0].Direction -eq $direction -and $active[0].Profile -eq 'Any')
+              $filter=@($active | Get-NetFirewallApplicationFilter)
+              Need ($filter.Count -eq 1 -and $filter[0].Program -ieq $exe)
+            }
+            $env:XBOX_STALE_OFFER_QA_FIREWALL_OK='1'
+            $psi=[Diagnostics.ProcessStartInfo]::new($exe);$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+            $psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+            $psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
+            foreach($arg in @($manifest,$fixture,$anchorCopy,$env:XBOX_QA_ANCHOR_SHA)){$psi.ArgumentList.Add($arg)}
+            $proc=[Diagnostics.Process]::Start($psi)
+            Need ($null -ne $proc)
+            $launched=$true
+            try {
+              $out=$proc.StandardOutput.ReadToEndAsync();$err=$proc.StandardError.ReadToEndAsync()
+              if(-not $proc.WaitForExit(120000)){throw 'Owned harness timeout.'}
+              $terminated=$true
+              Need ($out.Wait(10000) -and $err.Wait(10000))
+              $lines=@($out.Result -split '\r?\n' | Where-Object Length -gt 0)
+              Need ($proc.ExitCode -eq 0 -and $err.Result.Length -eq 0)
+              $checks=@($lines | Where-Object {$_ -cmatch '^XBOX_STALE_OFFER_CHECK=[0-9]+$'})
+              $expected=@(1..76 | ForEach-Object {"XBOX_STALE_OFFER_CHECK=$_"})
+              Need ($checks.Count -eq 76 -and (($checks -join '|') -ceq ($expected -join '|')))
+              $phase=@('FIRST_AUTHENTIC','HTTP_WITH_SAME_LABEL_ARCHIVE','TIMEOUT','CANCEL_AFTER_RESPONSE','INVALID_ENVELOPE','FAIL_AFTER_CARD_ATTACHMENT','CANCEL_AFTER_CARD_ATTACHMENT','PRE_CANCELLED_IGNORED','MISMATCH_CLICK_NO_START','CLOSE_AFTER_RESPONSE') | ForEach-Object {"XBOX_STALE_OFFER_PHASE=$_"}
+              Need ((@($lines | Where-Object {$_ -cmatch '^XBOX_STALE_OFFER_PHASE='}) -join '|') -ceq ($phase -join '|'))
+              Need ($lines.Count -eq 88 -and $lines[-2] -ceq 'XBOX_STALE_OFFER_NATIVE_ASSERTIONS=76' -and $lines[-1] -ceq 'XBOX_STALE_OFFER_NATIVE_PASS_SYNTHETIC_OLDER_BASELINE_NO_NETWORK_NO_HELPER_NO_RELEASE')
+              Need ((Hash $manifest) -ceq '53b46c1fa1e61a828cd4b563cbbc6cf49b9eef0b1a54852f4320ce186ab5e647' -and (Hash $anchorCopy) -ceq $env:XBOX_QA_ANCHOR_SHA -and (Hash (Join-Path $fixture 'App/XboxHub.exe')) -ceq $env:XBOX_QA_ANCHOR_SHA -and -not (Test-Path -LiteralPath (Join-Path $fixture 'Data/Updates')))
+              $lines | ForEach-Object {Write-Host $_}
+              $passed=$true
+            } finally {
+              try {
+                if(-not $terminated){if(-not $proc.HasExited){$proc.Kill()};$terminated=$proc.WaitForExit(10000)}
+              } finally {$proc.Dispose()}
+            }
+          } catch {throw 'XBOX_STALE_OFFER_NATIVE_HOLD'}
+          finally {
+            if($launched -and -not $terminated){[IO.File]::AppendAllText($env:GITHUB_ENV,"XBOX_QA_PROCESS_HOLD=1`n",[Text.UTF8Encoding]::new($false));throw 'XBOX_STALE_OFFER_OWNED_PROCESS_UNCONFIRMED_HOLD'}
+            try {
+              foreach($name in $rules){
+                Need ($name -cmatch '^XboxStaleOfferNativeQA-[a-f0-9]{32}-(Inbound|Outbound)$')
+                # A successful store read is required; silently suppressed provider errors are not absence.
+                $persistent=@(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                Need ($persistent.Count -le 1 -and $active.Count -le 1)
+                if($persistent.Count -eq 1){Remove-NetFirewallRule -PolicyStore PersistentStore -Name $name -ErrorAction Stop}
+                $persistent=@(Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {$_.Name -ceq $name})
+                Need ($persistent.Count -eq 0 -and $active.Count -eq 0)
+              }
+            } catch {throw 'XBOX_STALE_OFFER_FIREWALL_CLEANUP_HOLD'}
+            Remove-Item Env:XBOX_STALE_OFFER_QA_FIREWALL_OK -ErrorAction SilentlyContinue
+            foreach($entry in @(@($fixture,'XboxStaleOfferNativeQA'),@($inputs,'XboxStaleOfferNativeInputs'))){
+              if(Test-Path -LiteralPath $entry[0]){ExactTemp $entry[0] $entry[1];Need (@(Get-ChildItem -LiteralPath $entry[0] -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count -eq 0);Remove-Item -LiteralPath $entry[0] -Recurse -Force}
+            }
+          }
+          Need $passed
+          Write-Host 'XBOX_STALE_OFFER_NATIVE_OUTER_AND_CLEANUP_PASS'
+      - name: Check and remove only the fresh isolated work root
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          try {
+            if($env:XBOX_QA_PROCESS_HOLD -ceq '1'){throw 'Owned process not confirmed; preserve work and firewall.'}
+            $checkout=Join-Path $env:GITHUB_WORKSPACE 'private-source'
+            if(Test-Path -LiteralPath $checkout){
+              if([IO.Path]::GetDirectoryName($checkout) -ine [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\') -or [IO.Path]::GetFileName($checkout) -cne 'private-source'){throw 'Invalid checkout cleanup scope.'}
+              $p=$checkout
+              while($p){$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid checkout cleanup directory.'};$p=[IO.Path]::GetDirectoryName($p)}
+              if(@(Get-ChildItem -LiteralPath $checkout -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Invalid checkout cleanup tree.'}
+              Remove-Item -LiteralPath $checkout -Recurse -Force
+              if(Test-Path -LiteralPath $checkout){throw 'Checkout cleanup incomplete.'}
+            }
+            $root=$env:XBOX_QA_WORK
+            if(-not $root){return}
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            if([IO.Path]::GetDirectoryName($root) -ine $temp -or [IO.Path]::GetFileName($root) -cnotmatch '^XboxStaleOfferNativeWork-[a-f0-9]{32}$'){throw 'Invalid cleanup scope.'}
+            if(Test-Path -LiteralPath $root){
+              $p=$root
+              while($p){$item=Get-Item -LiteralPath $p -Force;if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid cleanup directory.'};$p=[IO.Path]::GetDirectoryName($p)}
+              if(@(Get-ChildItem -LiteralPath $root -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Invalid cleanup tree.'}
+              Remove-Item -LiteralPath $root -Recurse -Force
+            }
+            if(Test-Path -LiteralPath $root){throw 'Cleanup incomplete.'}
+            Write-Host 'XBOX_STALE_OFFER_WORK_CLEANUP_PASS'
+          } catch {throw 'XBOX_STALE_OFFER_CLEANUP_HOLD'}
