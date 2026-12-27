@@ -259,41 +259,71 @@ jobs:
           QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference='Stop'
+          $script:BuildPhase='INIT'
+          $script:BuildLog=$null
           function Need($condition){if(-not $condition){throw 'Fixed QA build refusal.'}}
           function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
           function Build([string]$project,[string]$target,[string[]]$msbuildArgs){
             $log=Join-Path $env:XBOX_QA_WORK ('build-'+[guid]::NewGuid().ToString('N')+'.log')
+            $script:BuildLog=$log
             & dotnet restore $project --configfile $config -p:Configuration=Release @msbuildArgs *> $log
-            if($LASTEXITCODE -ne 0){Codes $log;throw 'No-feed restore refused.'}
+            if($LASTEXITCODE -ne 0){throw 'No-feed restore refused.'}
+            $script:BuildPhase=$script:BuildPhase.Replace('_RESTORE','_BUILD')
             & dotnet build $project --configuration Release --no-restore --output $target @msbuildArgs *> $log
-            if($LASTEXITCODE -ne 0){Codes $log;throw 'Synthetic QA compile failed.'}
+            if($LASTEXITCODE -ne 0){throw 'Synthetic QA compile failed.'}
+            $script:BuildLog=$null
           }
-          function Codes([string]$log){$codes=[regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MC|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique;if($codes){Write-Host ('QA compiler codes: '+($codes -join ','))}}
+          function Codes([string]$log){
+            try {
+              if(-not (Test-Path -LiteralPath $log -PathType Leaf)){Write-Host 'QA compiler codes: UNAVAILABLE';return}
+              $item=Get-Item -LiteralPath $log -Force
+              if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 2097152){Write-Host 'QA compiler codes: UNAVAILABLE';return}
+              $codes=@([regex]::Matches((Get-Content -LiteralPath $log -Raw),'\b(?:CS|MC|MSB|NETSDK|NU)\d{4}\b') | ForEach-Object Value | Sort-Object -Unique | Select-Object -First 16)
+              if($codes.Count){Write-Host ('QA compiler codes: '+($codes -join ','))}else{Write-Host 'QA compiler codes: NONE'}
+            } catch {Write-Host 'QA compiler codes: UNAVAILABLE'}
+          }
           try {
+            $script:BuildPhase='RUNNER'
             Need ($env:QA_RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows')
+            $script:BuildPhase='SDK_VERSION'
             Need ((& dotnet --version).Trim() -ceq '10.0.405')
+            $script:BuildPhase='WORK_ROOT'
             $root=$env:XBOX_QA_WORK
             Need ([IO.Path]::GetDirectoryName($root) -ieq [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') -and [IO.Path]::GetFileName($root) -cmatch '^XboxStaleOfferNativeWork-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $root -PathType Container))
+            $script:BuildPhase='NUGET_CONFIG'
             $config=Join-Path $root 'NuGet.Config'
             [IO.File]::WriteAllText($config,'<configuration><packageSources><clear/></packageSources></configuration>',[Text.UTF8Encoding]::new($false))
+            $script:BuildPhase='OUTPUT_PATHS'
             $app=Join-Path $root 'built-app';$anchor=Join-Path $root 'built-anchor';$harness=Join-Path $root 'built-harness'
+            $script:BuildPhase='APP_RESTORE'
             Build (Join-Path $root 'src/XboxHub.Desktop/XboxHub.Desktop.csproj') $app @('-p:OriginalProductionIntent=true','-p:OriginalStaleOfferNativeQa=true','-p:UseAppHost=false')
+            $script:BuildPhase='APP_CONTRACT'
             $appDll=Join-Path $app 'XboxHub.dll'
             Need ((Test-Path -LiteralPath $appDll -PathType Leaf) -and (@(Get-ChildItem -LiteralPath $app -Filter '*.exe' -File).Count -eq 0))
+            $script:BuildPhase='ANCHOR_RESTORE'
             Build (Join-Path $root 'anchor/VersionAnchor.csproj') $anchor @('-p:UseAppHost=true','-p:RuntimeIdentifier=win-x64','-p:SelfContained=false')
+            $script:BuildPhase='ANCHOR_CONTRACT'
             $anchorExe=Join-Path $anchor 'XboxHub.exe'
             Need ((Test-Path -LiteralPath $anchorExe -PathType Leaf) -and [Diagnostics.FileVersionInfo]::GetVersionInfo($anchorExe).ProductVersion -ceq '0.1.11')
+            $script:BuildPhase='HARNESS_RESTORE'
             Build (Join-Path $root 'harness/StaleOfferNative.csproj') $harness @("-p:QaAppAssemblyPath=$appDll",'-p:UseAppHost=true')
+            $script:BuildPhase='HARNESS_CONTRACT'
             $harnessExe=Join-Path $harness 'XboxStaleOfferNativeQA.exe'
             $harnessDll=Join-Path $harness 'XboxStaleOfferNativeQA.dll'
             Need ((Test-Path -LiteralPath $harnessExe -PathType Leaf) -and (Test-Path -LiteralPath $harnessDll -PathType Leaf) -and (Hash (Join-Path $harness 'XboxHub.dll')) -ceq (Hash $appDll) -and (@(Get-ChildItem -LiteralPath $harness -Filter '*.exe' -File).Count -eq 1) -and (@(Get-ChildItem -LiteralPath $harness -Filter '*.exe' -File)[0].Name -ceq 'XboxStaleOfferNativeQA.exe'))
+            $script:BuildPhase='HASH_EXPORT'
             $env:XBOX_QA_HARNESS_SHA=Hash $harnessExe
             $env:XBOX_QA_HARNESS_DLL_SHA=Hash $harnessDll
             $env:XBOX_QA_APP_SHA=Hash $appDll
             $env:XBOX_QA_ANCHOR_SHA=Hash $anchorExe
+            $script:BuildPhase='ENV_EXPORT'
             foreach($name in 'XBOX_QA_HARNESS_SHA','XBOX_QA_HARNESS_DLL_SHA','XBOX_QA_APP_SHA','XBOX_QA_ANCHOR_SHA'){[IO.File]::AppendAllText($env:GITHUB_ENV,("$name="+[Environment]::GetEnvironmentVariable($name)+"`n"),[Text.UTF8Encoding]::new($false))}
             Write-Host 'XBOX_STALE_OFFER_THREE_SYNTHETIC_BUILDS_PASS'
-          } catch {throw 'XBOX_STALE_OFFER_BUILD_HOLD'}
+          } catch {
+            Write-Host ('XBOX_STALE_OFFER_BUILD_PHASE_'+$script:BuildPhase)
+            if($script:BuildLog){Codes $script:BuildLog}
+            throw 'XBOX_STALE_OFFER_BUILD_HOLD'
+          }
       - name: Run exact synthetic WPF helper under program-scoped firewall
         shell: pwsh
         env:
