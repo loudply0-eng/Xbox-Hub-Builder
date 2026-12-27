@@ -182,18 +182,69 @@ jobs:
               phase='CHECKOUT_SCAN'
               # Exact named checkout only; refuse any reparse point before recursive deletion.
               ancestry(repo)
-              for parent,dirs,names in os.walk(repo,followlinks=False):
+              repo_identity=repo.lstat()
+              scanned_files={}
+              def scan_failure(exc):raise exc
+              for parent,dirs,names in os.walk(repo,followlinks=False,onerror=scan_failure):
                   for n in dirs:plain(Path(parent)/n)
-                  for n in names:plain(Path(parent)/n,False)
+                  for n in names:
+                      p=Path(parent)/n
+                      plain(p,False)
+                      scanned_files[p]=p.lstat()
+              remove_reason='NONE'
               phase='CHECKOUT_REMOVE'
               import shutil
-              shutil.rmtree(repo)
+              readonly_recovered=0
+              def same_identity(a,b):
+                  return a.st_ino!=0 and (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino)
+              def removal_code(func,exc):
+                  op='UNLINK' if func is os.unlink else 'RMDIR' if func is os.rmdir else 'OTHER'
+                  err={5:'ACCESS_DENIED',32:'SHARING_VIOLATION',33:'LOCK_VIOLATION',145:'NOT_EMPTY',2:'FILE_MISSING',3:'PATH_MISSING',206:'PATH_TOO_LONG'}.get(getattr(exc,'winerror',None),'OTHER_OS_ERROR' if isinstance(exc,OSError) else 'OTHER_ERROR')
+                  return op+'_'+err
+              def checked_remove_failure(func,path,exc_info):
+                  global remove_reason,readonly_recovered
+                  exc=exc_info[1]
+                  remove_reason=removal_code(func,exc)
+                  # Only an access-denied unlink of a previously scanned readonly regular file can be retried.
+                  if os.name!='nt' or func is not os.unlink or not isinstance(exc,OSError) or getattr(exc,'winerror',None)!=5:
+                      raise exc
+                  remove_reason='UNLINK_ACCESS_DENIED_READONLY_GUARD'
+                  p=Path(path)
+                  ancestry(repo)
+                  need(repo==ws/'private-source' and repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()))
+                  need(p.is_absolute() and p in scanned_files and p!=repo and repo in p.parents and p.resolve(strict=True)==p)
+                  ancestry(p.parent);plain(p,False)
+                  before=p.lstat();seen=scanned_files[p]
+                  need(same_identity(seen,before) and stat.S_ISREG(before.st_mode) and before.st_nlink==1 and bool(before.st_file_attributes&stat.FILE_ATTRIBUTE_READONLY))
+                  # Windows chmod(S_IWRITE) clears only the readonly attribute; no ACL or directory change.
+                  try:os.chmod(p,stat.S_IWRITE)
+                  except OSError as err:
+                      remove_reason='CHMOD_'+removal_code(None,err).removeprefix('OTHER_');raise
+                  remove_reason='UNLINK_POST_CHMOD_GUARD'
+                  ancestry(repo);ancestry(p.parent);plain(p,False)
+                  after=p.lstat()
+                  need(repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()) and p.resolve(strict=True)==p and same_identity(before,after) and stat.S_ISREG(after.st_mode) and after.st_nlink==1 and not(after.st_file_attributes&stat.FILE_ATTRIBUTE_READONLY))
+                  try:func(p)
+                  except OSError as err:
+                      remove_reason='RETRY_'+removal_code(func,err);raise
+                  readonly_recovered+=1
+                  remove_reason='NONE'
+              remove_reason='ROOT_IDENTITY_GUARD'
+              ancestry(repo)
+              need(repo==ws/'private-source' and repo.resolve(strict=True)==repo and same_identity(repo_identity,repo.lstat()))
+              remove_reason='NONE'
+              try:shutil.rmtree(repo,onerror=checked_remove_failure)
+              except OSError as err:
+                  if remove_reason=='NONE':remove_reason='TREE_'+removal_code(None,err).removeprefix('OTHER_')
+                  raise
               phase='CHECKOUT_ABSENCE'
               need(not repo.exists() and not (root/'.git').exists())
+              if readonly_recovered:print('XBOX_STALE_OFFER_CHECKOUT_READONLY_RECOVERY_USED')
               print('XBOX_STALE_OFFER_SOURCE_MATERIALIZED_AND_GIT_REMOVED')
           except Exception:
               print('XBOX_STALE_OFFER_MATERIALIZE_HOLD')
               print('XBOX_STALE_OFFER_MATERIALIZE_PHASE_'+phase)
+              if phase=='CHECKOUT_REMOVE':print('XBOX_STALE_OFFER_CHECKOUT_REMOVE_REASON_'+remove_reason)
               raise SystemExit(1)
           '@
           $code | python -
