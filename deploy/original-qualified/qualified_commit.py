@@ -1,6 +1,6 @@
 """Qualified Xbox head transition; imports only public identity gate and normal filesystem APIs."""
 from __future__ import annotations
-import os, stat, fcntl, hashlib, zipfile, io, urllib.request
+import os, stat, fcntl, hashlib, zipfile, io, urllib.request, subprocess
 from release_guard import classify_candidate, verify_original_shaped_package
 HOST="https://updates.mahmoudaljuorany.store/stable/"
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -43,6 +43,7 @@ def promote(config,metadata,header,package,envelope,expected_head,api):
     else:api.atomic_write_new(target,package,mode=0o640)
     public_bytes(name,package);public_bytes("manifest.json",expected_head)
     exact_file(head,expected_head)
+    api.assert_current_intent(metadata,api.http_json,api.json_loads_strict)
     api.atomic_replace_bytes(head,envelope,mode=0o640)
     try:
         public_bytes("manifest.json",envelope);public_bytes(name,package)
@@ -63,7 +64,11 @@ def run_locked(config,vault,api):
     eligible=classify_candidate(metadata,current,api.load_release_state(config.state_file))
     if eligible=="OLDER_OR_RESERVED":return "older-or-reserved-candidate-skipped"
     if eligible=="ALREADY_CURRENT":
-        public_bytes("manifest.json",head_bytes)
+        name="XboxHub-"+current["version"]+"-win-x64.zip"
+        qualified=exact_file(config.stable_dir/name)
+        qualified_package(qualified,metadata)
+        public_bytes("manifest.json",head_bytes);public_bytes(name,qualified)
+        api.write_release_state(config.state_file,current,metadata)
         return "already-current"
     need(vault is not None,"Original OCI Vault authority required")
     public_bytes("manifest.json",head_bytes)
@@ -76,8 +81,15 @@ def run_locked(config,vault,api):
     payload=api.validate_metadata(metadata,header,package)
     qualified_package(package,metadata)
     exact_file(head,head_bytes)
+    api.assert_current_intent(metadata,api.http_json,api.json_loads_strict)
     signed=api.make_signed_envelope(payload,vault.sign)
     return promote(config,metadata,header,package,signed,head_bytes,api)
+def ensure_legacy_quiescent():
+    for unit in ("xboxhub-release-worker.service","xboxhub-release-worker.timer","xboxhub-release-agent.service","xboxhub-release-agent.timer"):
+        r=subprocess.run(["systemctl","show",unit,"--property=LoadState,ActiveState,UnitFileState"],capture_output=True,text=True,check=True)
+        state=dict(line.split("=",1) for line in r.stdout.splitlines() if "=" in line)
+        need(state.get("ActiveState")=="inactive" and (state.get("LoadState")=="not-found" or state.get("UnitFileState") in ("disabled","masked")),"Legacy publisher active or not safely disabled: "+unit)
+
 def run(config,vault,api):
     if not config.auto_publish_enabled:return "publishing-disabled"
     directory=config.state_file.parent
@@ -85,5 +97,6 @@ def run(config,vault,api):
     fd=os.open(directory/".qualified-release.lock",os.O_CREAT|os.O_NOFOLLOW|os.O_RDWR,0o600)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        ensure_legacy_quiescent()
         return run_locked(config,vault,api)
     finally:os.close(fd)
