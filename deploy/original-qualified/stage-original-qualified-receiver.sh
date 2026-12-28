@@ -12,8 +12,8 @@ done
 (cd "$bundle"; sha256sum -c <<'PINS'
 d50c1700ebdea2ed86ec2e53f1824a1d708d18d02f5deae79710768eb4b619ac  agent_original_qualified.py
 3a164f6c8f1b0c97fd066dcd74d9da41120240e5f422195bead5a2c69237f009  qualified_trust.py
-ce8a04eafaf7e99dc0fe9011b9d1b24b91dd3d993a430a210fc60295caf4ce50  qualified_commit.py
-6133b498b1ec5e2aa9da8addb9a608a1b8c92d0dcb991a64309b6149de7c55f2  release_guard.py
+d421c84ee24838ce921154b267598a1c34031eeec443d01772f51c7e71772711  qualified_commit.py
+04560fddf1708c50a7cd07f6dc6c1f42f02bff33edcdb95fc021a57010b166a5  release_guard.py
 PINS
 )
 stable=/var/www/xbox-hub-updates/stable
