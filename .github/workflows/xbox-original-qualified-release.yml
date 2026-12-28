@@ -54,6 +54,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     environment: xbox-original-release-build
+    outputs:
+      artifact_id: ${{ steps.qualified_artifact.outputs.artifact-id }}
+      artifact_digest: ${{ steps.qualified_artifact.outputs.artifact-digest }}
     steps:
       - id: intent
         shell: pwsh
@@ -347,7 +350,8 @@ jobs:
           [IO.File]::WriteAllText($out,($metadata|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
           "encrypted=$encrypted" >> $env:GITHUB_OUTPUT
           "metadata=$out" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - id: qualified_artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: xboxhub-qualified-encrypted-handoff
           path: |
@@ -371,23 +375,51 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.intent.outputs.source }}
           RELEASE_VERSION: ${{ needs.intent.outputs.version }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == loudply0-eng/Xbox-Hub-Builder && "$GITHUB_REF" == refs/heads/main ]]
           d="$(mktemp -d "$RUNNER_TEMP/xbox-qualified-XXXX")"
-          gh run download "$GITHUB_RUN_ID" --name xboxhub-qualified-encrypted-handoff --repo "$GITHUB_REPOSITORY" --dir "$d"
-          m="$d/xboxhub-release-metadata.json"; p="$d/XboxHub-$RELEASE_VERSION-win-x64.xhubenc"
-          [[ -f "$m" && -f "$p" && "$(find "$d" -maxdepth 1 -type f | wc -l)" -eq 2 ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          expected_digest="sha256:${ARTIFACT_DIGEST#sha256:}"
+          [[ "$expected_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+          artifact_api="$d/artifact-api.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" >"$artifact_api"
+          jq -e --arg id "$ARTIFACT_ID" --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" --arg digest "$expected_digest" '
+            .total_count==1 and (.artifacts|length)==1 and any(.artifacts[]; (.id|tostring)==$id and .name=="xboxhub-qualified-encrypted-handoff" and .expired==false and .digest==$digest and (.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$commit and (.size_in_bytes|type)=="number" and .size_in_bytes>0 and .size_in_bytes<=838860800)' "$artifact_api" >/dev/null
+          archive="$d/xboxhub-qualified-handoff.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" >"$archive"
+          [[ "sha256:$(sha256sum "$archive"|cut -d' ' -f1)" == "$expected_digest" ]]
+          [[ "$(stat -c %s "$archive")" == "$(jq -r '.artifacts[0].size_in_bytes' "$artifact_api")" ]]
+          m="$d/xboxhub-release-metadata.json"
+          expected_package="XboxHub-$RELEASE_VERSION-win-x64.xhubenc"
+          # The release archive remains untouched; inspect exact names and
+          # compute encrypted member digest without extracting to filesystem.
+          python - "$archive" "$m" "$expected_package" <<'PY_ARTIFACT'
+          import sys,json,zipfile,hashlib,pathlib
+          archive,sidecar,package=sys.argv[1:]
+          with zipfile.ZipFile(archive,"r") as z:
+              infos=z.infolist()
+              assert len(infos)==2 and {i.filename for i in infos}=={package,"xboxhub-release-metadata.json"} and all(not i.is_dir() for i in infos)
+              assert 0<z.getinfo("xboxhub-release-metadata.json").file_size<=65536
+              assert 12<=z.getinfo(package).file_size<=734200000
+              raw=z.read("xboxhub-release-metadata.json")
+              h=hashlib.sha256()
+              with z.open(package) as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+              assert h.hexdigest()==json.loads(raw)["encryptedSha256"]
+              pathlib.Path(sidecar).write_bytes(raw)
+          PY_ARTIFACT
           jq -e --arg source "$SOURCE_SHA" --arg version "$RELEASE_VERSION" --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" '.qualificationContract=="xbox-original-qualified-v1" and .sourceSha==$source and .version==$version and .builderCommit==$commit and (.builderRunId|tostring)==$run and .builderRunAttempt==1 and .channel=="stable" and .minimumUpdaterVersion=="0.1.11"' "$m" >/dev/null
-          psha="$(sha256sum "$p"|cut -d' ' -f1)"; msha="$(sha256sum "$m"|cut -d' ' -f1)"
-          [[ "$psha" == "$(jq -r .encryptedSha256 "$m")" ]]
+          msha="$(sha256sum "$m"|cut -d' ' -f1)"
           tag="xboxhub-qualified-candidate-$SOURCE_SHA"
           # No overwrite or clobber, including reruns with randomized encryption.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'Immutable handoff already exists; refusing recreation' >&2; exit 1
           fi
-          gh release create "$tag" "$p" "$m" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Xbox qualified encrypted candidate $RELEASE_VERSION" --notes "Encrypted qualified handoff; not stable publication." --draft --prerelease --latest=false
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" | jq -e --arg p "XboxHub-$RELEASE_VERSION-win-x64.xhubenc" --arg ps "sha256:$psha" --arg ms "sha256:$msha" '.draft and .prerelease and (.assets|length)==2 and any(.assets[];.name==$p and .digest==$ps) and any(.assets[];.name=="xboxhub-release-metadata.json" and .digest==$ms)' >/dev/null
+          gh release create "$tag" "$archive" "$m" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Xbox qualified encrypted candidate $RELEASE_VERSION" --notes "Encrypted qualified handoff; not stable publication." --draft --prerelease --latest=false
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" | jq -e --arg p "xboxhub-qualified-handoff.zip" --arg ps "$expected_digest" --arg ms "sha256:$msha" '.draft and .prerelease and (.assets|length)==2 and any(.assets[];.name==$p and .digest==$ps) and any(.assets[];.name=="xboxhub-release-metadata.json" and .digest==$ms)' >/dev/null
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           echo 'QUALIFIED_ENCRYPTED_HANDOFF_ONLY_NO_SIGN_NO_STABLE_PUBLICATION'
 
