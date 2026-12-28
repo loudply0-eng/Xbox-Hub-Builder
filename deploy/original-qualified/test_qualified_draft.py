@@ -1,11 +1,12 @@
 """Focused local tests. No real OCI signer, network, GitHub or release files."""
-import unittest, json, base64, os, tempfile
+import unittest, json, base64, os, tempfile, hashlib, io, zipfile
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 from release_guard import classify_candidate, OPAQUE_HELPER_SHA256, FLOOR_PACKAGE_SHA256
-from qualified_trust import validate_run, assert_current_intent
+from qualified_trust import validate_run, assert_current_intent, bind_run_artifact
 import qualified_commit
+import agent_original_qualified as receiver
 
 def ident(v,s,d="a"):
     return {"version":v,"releaseSequence":s,"packageSha256":FLOOR_PACKAGE_SHA256 if v=="0.1.13" and s==5 else d*64}
@@ -37,6 +38,32 @@ class GateTests(unittest.TestCase):
     def test_changed_intent_refused(self):
         self.intent["sourceSha"]="f"*40
         with self.assertRaises(RuntimeError):assert_current_intent(self.metadata,self.fake,json.loads)
+    def test_protected_artifact_binding_rejects_mutable_release_replacement(self):
+        encrypted=b"XHUBENC1-synthetic-encrypted-placeholder"
+        metadata=dict(self.metadata,packageFileName="XboxHub-0.1.14-win-x64.zip",encryptedSha256=hashlib.sha256(encrypted).hexdigest())
+        raw=json.dumps(metadata,separators=(",",":")).encode()
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr("xboxhub-release-metadata.json",raw)
+            z.writestr("XboxHub-0.1.14-win-x64.xhubenc",encrypted)
+        archive=buf.getvalue(); digest="sha256:"+hashlib.sha256(archive).hexdigest()
+        actual={"id":321,"name":"xboxhub-qualified-encrypted-handoff","expired":False,"digest":digest,"size_in_bytes":len(archive),"workflow_run":{"id":123,"head_sha":"a"*40}}
+        asset={"name":"xboxhub-qualified-handoff.zip","digest":digest,"size":len(archive)}
+        fake=lambda _:{"total_count":1,"artifacts":[actual]}
+        self.assertEqual(bind_run_artifact(self.run,asset,fake)["digest"],digest)
+        changed=dict(asset,digest="sha256:"+"f"*64)
+        with self.assertRaises(RuntimeError):bind_run_artifact(self.run,changed,fake)
+        actual["expired"]=True
+        with self.assertRaises(RuntimeError):bind_run_artifact(self.run,asset,fake)
+        actual["expired"]=False
+        selected=dict(kind="protected-run-artifact-archive",url="https://github.com/owner/repo/releases/download/test/xboxhub-qualified-handoff.zip",digest=digest,size=len(archive),metadata_bytes=raw)
+        with patch("agent_original_qualified.http_download",return_value=archive):
+            self.assertEqual(receiver.download_encrypted_package(selected,metadata),encrypted)
+            altered=dict(metadata,appSha256="e"*64); substituted=dict(selected,metadata_bytes=json.dumps(altered).encode())
+            with self.assertRaises(RuntimeError):receiver.download_encrypted_package(substituted,altered)
+        with patch("agent_original_qualified.http_download",return_value=archive+b"replaced"):
+            with self.assertRaises(RuntimeError):receiver.download_encrypted_package(selected,metadata)
+
     def test_stale_stops_before_signing(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
