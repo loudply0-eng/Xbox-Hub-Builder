@@ -25,7 +25,7 @@ import zipfile
 import fcntl
 import stat
 from release_guard import classify_candidate, verify_original_shaped_package
-from qualified_trust import validate_run
+from qualified_trust import validate_run, current_intent, assert_current_intent
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -89,11 +89,11 @@ class Config:
     @classmethod
     def from_env(cls) -> "Config":
         names = {
-            "XBOXHUB_KMS_CRYPTO_ENDPOINT": os.getenv("XBOXHUB_KMS_CRYPTO_ENDPOINT", ""),
-            "XBOXHUB_PACKAGE_KEY_OCID": os.getenv("XBOXHUB_PACKAGE_KEY_OCID", ""),
-            "XBOXHUB_PACKAGE_KEY_VERSION_OCID": os.getenv("XBOXHUB_PACKAGE_KEY_VERSION_OCID", ""),
-            "XBOXHUB_SIGNING_KEY_OCID": os.getenv("XBOXHUB_SIGNING_KEY_OCID", ""),
-            "XBOXHUB_SIGNING_KEY_VERSION_OCID": os.getenv("XBOXHUB_SIGNING_KEY_VERSION_OCID", ""),
+            "XBOXHUB_KMS_CRYPTO_ENDPOINT": os.getenv("XBOXHUB_KMS_CRYPTO_ENDPOINT", os.getenv("XHUB_KMS_CRYPTO_ENDPOINT", "")),
+            "XBOXHUB_PACKAGE_KEY_OCID": os.getenv("XBOXHUB_PACKAGE_KEY_OCID", os.getenv("XHUB_PACKAGE_KEY_OCID", "")),
+            "XBOXHUB_PACKAGE_KEY_VERSION_OCID": os.getenv("XBOXHUB_PACKAGE_KEY_VERSION_OCID", os.getenv("XHUB_PACKAGE_KEY_VERSION_OCID", "")),
+            "XBOXHUB_SIGNING_KEY_OCID": os.getenv("XBOXHUB_SIGNING_KEY_OCID", os.getenv("XHUB_SIGNING_KEY_OCID", "")),
+            "XBOXHUB_SIGNING_KEY_VERSION_OCID": os.getenv("XBOXHUB_SIGNING_KEY_VERSION_OCID", os.getenv("XHUB_SIGNING_KEY_VERSION_OCID", "")),
         }
         missing = [k for k, v in names.items() if not v]
         if missing:
@@ -109,7 +109,7 @@ class Config:
             signing_key_ocid=names["XBOXHUB_SIGNING_KEY_OCID"],
             signing_key_version_ocid=names["XBOXHUB_SIGNING_KEY_VERSION_OCID"],
             stable_dir=Path(os.getenv("XBOXHUB_STABLE_DIR", "/var/www/xbox-hub-updates/stable")),
-            state_file=Path(os.getenv("XBOXHUB_STATE_FILE", "/var/lib/xboxhub-release-agent/state.json")),
+            state_file=Path(os.getenv("XBOXHUB_STATE_FILE", "/var/lib/xboxhub-original-qualified/state.json")),
             auto_publish_enabled=os.getenv("XBOXHUB_RELEASE_AUTO_PUBLISH_ENABLED", "false").strip().lower() == "true",
         )
 
@@ -188,8 +188,8 @@ def http_json(url: str) -> Any:
         headers={"Accept": "application/vnd.github+json", "User-Agent": "XboxHub-OCI-Release-Agent/1.0"},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        if response.status != 200:
-            fail("GitHub API returned a non-200 response.")
+        if response.status != 200 or response.geturl()!=url:
+            fail("GitHub API returned an unexpected response or redirect.")
         data = response.read(8 * 1024 * 1024 + 1)
     if len(data) > 8 * 1024 * 1024:
         fail("GitHub API response exceeded the configured limit.")
@@ -247,8 +247,13 @@ def verify_source_build_and_marker(run, metadata):
 
 
 def latest_persistent_release_candidate() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
-    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=50"
-    releases = http_json(url)
+    pin=current_intent(http_json,json_loads_strict)
+    if pin is None:return None
+    url=f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/xboxhub-qualified-candidate-{pin['sourceSha']}"
+    try: releases=[http_json(url)]
+    except urllib.error.HTTPError as exc:
+        if exc.code==404:return None
+        raise
     for release in releases:
         if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not True:
             continue
@@ -301,6 +306,7 @@ def latest_persistent_release_candidate() -> tuple[dict[str, Any], dict[str, Any
             fail("Persistent release metadata builder run ID is invalid.")
         run = http_json(f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}")
         verify_source_build_and_marker(run, metadata)
+        assert_current_intent(metadata,http_json,json_loads_strict)
         if release.get("target_commitish")!=run.get("head_sha"):
             fail("Candidate release target differs from exact reviewed builder commit.")
         if release_sequence(version) != metadata.get("releaseSequence"):
@@ -310,62 +316,6 @@ def latest_persistent_release_candidate() -> tuple[dict[str, Any], dict[str, Any
             "digest": package_asset.get("digest"),
             "size": package_asset["size"],
             "kind": "release-asset",
-        }
-    return None
-
-
-def latest_actions_artifact_candidate() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
-    runs_url = (
-        f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{WORKFLOW_ID}/runs"
-        "?branch=main&status=success&per_page=10"
-    )
-    runs = http_json(runs_url).get("workflow_runs", [])
-    for run in runs:
-        if run.get("head_branch") != "main" or run.get("conclusion") != "success":
-            continue
-        run_id = run.get("id")
-        if not isinstance(run_id, int):
-            continue
-        artifacts_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts?per_page=100"
-        artifacts = http_json(artifacts_url).get("artifacts", [])
-        metadata_artifact = next(
-            (a for a in artifacts if a.get("name") == METADATA_ARTIFACT_NAME and not a.get("expired")),
-            None,
-        )
-        package_artifact = next(
-            (a for a in artifacts if a.get("name") == ARTIFACT_NAME and not a.get("expired")),
-            None,
-        )
-        if not metadata_artifact or not package_artifact:
-            continue
-        metadata_url = metadata_artifact.get("archive_download_url")
-        package_url = package_artifact.get("archive_download_url")
-        if not metadata_url or not package_url:
-            continue
-        if metadata_artifact.get("size_in_bytes", 0) > 256 * 1024:
-            fail("Release metadata artifact exceeds its configured size limit.")
-        if package_artifact.get("size_in_bytes", 0) > MAX_ARTIFACT_BYTES:
-            fail("Encrypted package artifact exceeds its configured size limit.")
-        try:
-            metadata_archive = http_download(metadata_url, 256 * 1024)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (404, 410):
-                continue
-            raise
-        verify_artifact_archive_digest(metadata_archive, metadata_artifact.get("digest"), "Release metadata")
-        metadata_bytes = extract_one_artifact_file(metadata_archive, "xboxhub-release-metadata.json", 64 * 1024)
-        metadata = json_loads_strict(metadata_bytes)
-        if not isinstance(metadata, dict) or metadata.get("channel") != "stable":
-            continue
-        version = metadata.get("version")
-        if not isinstance(version, str) or not STABLE_VERSION_RE.fullmatch(version):
-            continue
-        verify_source_build_and_marker(run, metadata)
-        return run, metadata, {
-            "url": package_url,
-            "digest": package_artifact.get("digest"),
-            "size": package_artifact.get("size_in_bytes"),
-            "kind": "actions-artifact",
         }
     return None
 
