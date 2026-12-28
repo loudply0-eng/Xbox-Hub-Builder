@@ -4,6 +4,7 @@ import hashlib, io, re, zipfile
 
 FLOOR_VERSION = (0, 1, 13)
 FLOOR_SEQUENCE = 5
+FLOOR_PACKAGE_SHA256 = "084412c648162095a75aac1a6a6ca4b77d7c4d8925fbd25c15e3b843464b6265"
 OPAQUE_HELPER_SIZE = 73561115
 # Exact original opaque helper identity from the authenticated stable 0.1.12 package.
 OPAQUE_HELPER_SHA256 = "fa0907a8b703ed6afa5397d5168dd167f178abacbfa1a1d82782d57e90e9d966"
@@ -44,6 +45,15 @@ def classify_candidate(candidate, signed_current, persistent_state=None):
         raise ValueError("Missing authenticated stable head; refusing initial publish.")
     c = identity(candidate, require_mapping=True)
     head = identity(signed_current, require_mapping=False)
+    if head[0] < FLOOR_VERSION or head[1] < FLOOR_SEQUENCE:
+        raise ValueError("Authenticated current head predates installed official R2 floor.")
+    if head[0] == FLOOR_VERSION and (head[1] != FLOOR_SEQUENCE or head[2] != FLOOR_PACKAGE_SHA256):
+        raise ValueError("Authenticated R2 floor identity differs from exact original release.")
+    if head[0] > FLOOR_VERSION and head[1] != version_sequence(signed_current["version"]):
+        raise ValueError("Current post-R2 head uses an unexpected sequence encoding.")
+    state = identity(persistent_state, require_mapping=True) if persistent_state is not None else None
+    if state is not None and (state[0] > head[0] or state[1] > head[1] or (state[0] == head[0] and state != head)):
+        raise ValueError("Authenticated stable head conflicts with durable state.")
     if c[0] == head[0]:
         if c != head:
             raise ValueError("Stable version already occupied by another identity.")
@@ -52,12 +62,8 @@ def classify_candidate(candidate, signed_current, persistent_state=None):
         return "OLDER_OR_RESERVED"
     if c[1] <= max(FLOOR_SEQUENCE, head[1]):
         raise ValueError("Newer version sequence is not monotonic.")
-    if persistent_state is not None:
-        state = identity(persistent_state, require_mapping=False)
-        if state[0] > head[0] or state[1] > head[1] or (state[0] == head[0] and state != head):
-            raise ValueError("Authenticated stable head conflicts with durable state.")
-        if c[0] <= state[0] or c[1] <= state[1]:
-            raise ValueError("Candidate older than durable state.")
+    if state is not None and (c[0] <= state[0] or c[1] <= state[1]):
+        raise ValueError("Candidate older than durable state.")
     return "NEW"
 
 def verify_original_shaped_package(package, original_helper_sha256=OPAQUE_HELPER_SHA256):
