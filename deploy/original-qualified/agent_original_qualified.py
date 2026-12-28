@@ -25,7 +25,7 @@ import zipfile
 import fcntl
 import stat
 from release_guard import classify_candidate, verify_original_shaped_package
-from qualified_trust import validate_run, current_intent, assert_current_intent
+from qualified_trust import validate_run, current_intent, assert_current_intent, bind_run_artifact
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -217,22 +217,6 @@ def http_download(url: str, max_bytes: int) -> bytes:
                 fail("GitHub artifact exceeded the configured download limit.")
     return bytes(chunks)
 
-def extract_one_artifact_file(archive: bytes, expected_name: str, max_file_bytes: int) -> bytes:
-    try:
-        with zipfile.ZipFile(io.BytesIO(archive), "r") as zf:
-            files = [item for item in zf.infolist() if not item.is_dir()]
-            if len(files) != 1 or Path(files[0].filename).name != expected_name:
-                fail("GitHub artifact did not contain exactly the expected file: " + expected_name)
-            if files[0].file_size <= 0 or files[0].file_size > max_file_bytes:
-                fail("GitHub artifact file exceeded the configured size limit.")
-            data = zf.read(files[0])
-    except zipfile.BadZipFile as exc:
-        raise RuntimeError("GitHub artifact archive is not a valid ZIP file.") from exc
-    if len(data) > max_file_bytes:
-        fail("Extracted GitHub artifact file exceeded the configured size limit.")
-    return data
-
-
 def verify_artifact_archive_digest(archive: bytes, expected_digest: Any, label: str) -> None:
     if not isinstance(expected_digest, str) or not expected_digest.startswith("sha256:"):
         fail(label + " is missing its GitHub SHA-256 archive digest.")
@@ -292,12 +276,11 @@ def latest_persistent_release_candidate() -> tuple[dict[str, Any], dict[str, Any
             continue
         if metadata.get("sourceSha") != source_sha:
             fail("Candidate release tag does not match the source SHA in its metadata.")
-        package_name = f"XboxHub-{version}-win-x64.xhubenc"
-        package_asset = asset_map.get(package_name)
-        if not package_asset or len(asset_map) != 2:
-            fail("Persistent candidate release must contain exactly the encrypted package and metadata sidecar.")
-        if type(package_asset.get("size")) is not int or not 0 < package_asset["size"] <= MAX_CONTAINER_BYTES:
-            fail("Persistent encrypted package asset has an invalid size.")
+        package_asset=asset_map.get("xboxhub-qualified-handoff.zip")
+        if not package_asset or len(assets)!=2 or len(asset_map)!=2:
+            fail("Persistent candidate must contain exact protected run artifact archive and duplicate metadata.")
+        if type(package_asset.get("size")) is not int or not 0<package_asset["size"]<=MAX_ARTIFACT_BYTES:
+            fail("Persistent protected run artifact has invalid size.")
         package_url = package_asset.get("browser_download_url")
         if not isinstance(package_url, str):
             fail("Persistent encrypted package asset URL is missing.")
@@ -311,11 +294,14 @@ def latest_persistent_release_candidate() -> tuple[dict[str, Any], dict[str, Any
             fail("Candidate release target differs from exact reviewed builder commit.")
         if release_sequence(version) != metadata.get("releaseSequence"):
             fail("Persistent release sequence does not match its version.")
-        return run, metadata, {
-            "url": package_url,
-            "digest": package_asset.get("digest"),
-            "size": package_asset["size"],
-            "kind": "release-asset",
+        actual_artifact=bind_run_artifact(run,package_asset,http_json)
+        return run,metadata,{
+            "url":package_url,
+            "digest":actual_artifact["digest"],
+            "size":actual_artifact["size"],
+            "artifact_id":actual_artifact["id"],
+            "metadata_bytes":metadata_bytes,
+            "kind":"protected-run-artifact-archive",
         }
     return None
 
@@ -324,24 +310,34 @@ def latest_candidate_artifact():
     return latest_persistent_release_candidate()
 
 
-def download_encrypted_package(package_artifact: dict[str, Any], metadata: dict[str, Any]) -> bytes:
-    package_url = package_artifact.get("url")
-    if not isinstance(package_url, str):
-        fail("Encrypted package asset URL is missing.")
-    filename = metadata.get("packageFileName")
-    if not isinstance(filename, str) or not PACKAGE_NAME_RE.fullmatch(filename):
-        fail("Release metadata contains an invalid encrypted package filename.")
-    if package_artifact.get("kind") == "release-asset":
-        encrypted = http_download(package_url, MAX_CONTAINER_BYTES)
-        verify_artifact_archive_digest(encrypted, package_artifact.get("digest"), "Persistent encrypted package")
-        if len(encrypted) != package_artifact.get("size"):
-            fail("Persistent encrypted package size differs from GitHub asset metadata.")
+def extract_bound_handoff(archive,metadata_bytes,metadata):
+    # Exact root names only; no path extraction, duplicate names, directories,
+    # or unbounded decompression. Sidecar cannot override authenticated inner bytes.
+    expected_name=metadata["packageFileName"].removesuffix(".zip")+".xhubenc"
+    with zipfile.ZipFile(io.BytesIO(archive),"r") as z:
+        members=z.infolist()
+        if len(members)!=2 or {i.filename for i in members}!={expected_name,"xboxhub-release-metadata.json"} or any(i.is_dir() for i in members):
+            fail("Protected artifact does not contain exact encrypted and metadata files.")
+        if not 0<z.getinfo("xboxhub-release-metadata.json").file_size<=65536 or not 12<=z.getinfo(expected_name).file_size<=MAX_CONTAINER_BYTES:
+            fail("Protected artifact member exceeds expected bounds.")
+        raw=z.read("xboxhub-release-metadata.json")
+        if not hmac.compare_digest(raw,metadata_bytes) or json_loads_strict(raw)!=metadata:
+            fail("Replaceable release sidecar differs from actual protected build metadata.")
+        encrypted=z.read(expected_name)
         if hashlib.sha256(encrypted).hexdigest()!=metadata["encryptedSha256"]:
-            fail("Encrypted release bytes differ from qualified metadata.")
+            fail("Encrypted member differs from protected build metadata.")
         return encrypted
-    archive = http_download(package_url, MAX_ARTIFACT_BYTES)
-    verify_artifact_archive_digest(archive, package_artifact.get("digest"), "Encrypted package artifact")
-    return extract_one_artifact_file(archive, filename.removesuffix(".zip") + ".xhubenc", MAX_CONTAINER_BYTES)
+
+def download_encrypted_package(package_artifact,metadata):
+    url=package_artifact.get("url")
+    filename=metadata.get("packageFileName")
+    if package_artifact.get("kind")!="protected-run-artifact-archive" or not isinstance(url,str) or not isinstance(filename,str) or not PACKAGE_NAME_RE.fullmatch(filename):
+        fail("Only the original protected run artifact archive may reach decryption.")
+    archive=http_download(url,MAX_ARTIFACT_BYTES)
+    verify_artifact_archive_digest(archive,package_artifact.get("digest"),"Protected run artifact archive")
+    if len(archive)!=package_artifact.get("size"):fail("Protected run archive size differs.")
+    return extract_bound_handoff(archive,package_artifact["metadata_bytes"],metadata)
+
 
 def parse_container(container: bytes, expected_key_id: str) -> tuple[dict[str, Any], bytes]:
     if not 12 <= len(container) <= MAX_CONTAINER_BYTES:
