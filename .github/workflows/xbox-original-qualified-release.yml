@@ -26,6 +26,8 @@ jobs:
           fetch-depth: 1
       - id: read
         shell: bash
+        env:
+          ENROLLED_BUILD_ENV_ID: ${{ vars.XBOXHUB_ORIGINAL_RELEASE_BUILD_ENV_ID }}
         run: |
           set -euo pipefail
           f=release-intent/xbox-stable.json
@@ -33,6 +35,15 @@ jobs:
           version="$(jq -r .version "$f")"
           if [[ "$(jq -r .enabled "$f")" == true ]]; then
             python -c 'import sys; assert tuple(map(int,sys.argv[1].split("."))) > (0,1,13), "Version at/below reserved R2 floor"' "$version"
+            [[ "$ENROLLED_BUILD_ENV_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Protected release environment not enrolled"; exit 1; }
+            api="https://api.github.com/repos/loudply0-eng/Xbox-Hub-Builder/environments"
+            curl --fail --silent --show-error --max-time 20 "$api/xbox-original-release-build" | jq -e --arg env "$ENROLLED_BUILD_ENV_ID" '
+              (.id|tostring)==$env and .name=="xbox-original-release-build" and .can_admins_bypass==false and
+              .deployment_branch_policy.custom_branch_policies==true and
+              ([.protection_rules[]|select(.type=="required_reviewers")|.reviewers[]] | length)==1 and
+              any(.protection_rules[]; .type=="required_reviewers" and any(.reviewers[];.type=="User" and .reviewer.id==277810005))' >/dev/null
+            curl --fail --silent --show-error --max-time 20 "$api/xbox-original-release-build/deployment-branch-policies" | jq -e '
+              .total_count==1 and (.branch_policies|length)==1 and any(.branch_policies[];.name=="main" and .type=="branch")' >/dev/null
           fi
           echo "enabled=$(jq -r .enabled "$f")" >> "$GITHUB_OUTPUT"
           echo "source=$(jq -r .sourceSha "$f")" >> "$GITHUB_OUTPUT"
