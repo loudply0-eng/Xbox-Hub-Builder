@@ -44,11 +44,13 @@ def promote(config,metadata,header,package,envelope,expected_head,api):
     public_bytes(name,package);public_bytes("manifest.json",expected_head)
     exact_file(head,expected_head)
     api.assert_current_intent(metadata,api.http_json,api.json_loads_strict)
+    ensure_legacy_quiescent()
     api.atomic_replace_bytes(head,envelope,mode=0o640)
     try:
         public_bytes("manifest.json",envelope);public_bytes(name,package)
     except Exception:
         exact_file(head,envelope) # never revert another publisher's head
+        ensure_legacy_quiescent()
         api.atomic_replace_bytes(head,expected_head,mode=0o640)
         public_bytes("manifest.json",expected_head)
         raise
@@ -82,6 +84,7 @@ def run_locked(config,vault,api):
     qualified_package(package,metadata)
     exact_file(head,head_bytes)
     api.assert_current_intent(metadata,api.http_json,api.json_loads_strict)
+    ensure_legacy_quiescent()
     signed=api.make_signed_envelope(payload,vault.sign)
     return promote(config,metadata,header,package,signed,head_bytes,api)
 def ensure_legacy_quiescent():
