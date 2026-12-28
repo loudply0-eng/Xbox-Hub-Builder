@@ -31,3 +31,20 @@ def validate_run(run,metadata,http_json,json_loads_strict):
     need(len(raw)<=8192,"Release intent over limit")
     pin=json_loads_strict(raw)
     need(pin.get("schemaVersion")==1 and pin.get("enabled") is True and pin.get("sourceSha")==metadata.get("sourceSha") and pin.get("version")==metadata.get("version"),"Qualified candidate differs from protected release intent")
+
+def current_intent(http_json,json_loads_strict):
+    endpoint=f"https://api.github.com/repos/{REPO}/contents/release-intent/xbox-stable.json?ref=main"
+    item=http_json(endpoint)
+    need(item.get("path")=="release-intent/xbox-stable.json" and item.get("encoding")=="base64","Current protected intent is unavailable")
+    raw=base64.b64decode("".join(item.get("content","").split()),validate=True)
+    need(len(raw)<=8192,"Current intent exceeds bound")
+    pin=json_loads_strict(raw)
+    need(pin.get("schemaVersion")==1 and type(pin.get("enabled")) is bool,"Current intent malformed")
+    if not pin["enabled"]:return None
+    need(isinstance(pin.get("sourceSha"),str) and SHA40.fullmatch(pin["sourceSha"]) and isinstance(pin.get("version"),str),"Current intent identity malformed")
+    return pin
+
+def assert_current_intent(metadata,http_json,json_loads_strict):
+    pin=current_intent(http_json,json_loads_strict)
+    need(pin is not None and pin["sourceSha"]==metadata.get("sourceSha") and pin["version"]==metadata.get("version"),"Protected release intent has changed or been disabled")
+    return pin
