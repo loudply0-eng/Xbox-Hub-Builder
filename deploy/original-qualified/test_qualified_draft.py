@@ -3,12 +3,12 @@ import unittest, json, base64, os, tempfile
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
-from release_guard import classify_candidate, OPAQUE_HELPER_SHA256
+from release_guard import classify_candidate, OPAQUE_HELPER_SHA256, FLOOR_PACKAGE_SHA256
 from qualified_trust import validate_run, assert_current_intent
 import qualified_commit
 
 def ident(v,s,d="a"):
-    return {"version":v,"releaseSequence":s,"packageSha256":d*64}
+    return {"version":v,"releaseSequence":s,"packageSha256":FLOOR_PACKAGE_SHA256 if v=="0.1.13" and s==5 else d*64}
 class GateTests(unittest.TestCase):
     def setUp(self):
         self.run=dict(id=123,head_sha="a"*40,run_attempt=1,status="completed",conclusion="success",head_branch="main",workflow_id=987,path=".github/workflows/xbox-original-qualified-release.yml",event="push",repository={"full_name":"loudply0-eng/Xbox-Hub-Builder"},actor={"id":277810005},triggering_actor={"id":277810005})
@@ -22,6 +22,9 @@ class GateTests(unittest.TestCase):
         self.assertEqual(classify_candidate(ident("0.1.11",1000011),head),"OLDER_OR_RESERVED")
         self.assertEqual(classify_candidate(ident("0.1.14",1000014),head),"NEW")
         with self.assertRaises(ValueError):classify_candidate(ident("0.1.13",1000013),head)
+    def test_rolled_back_or_conflicting_head_refused(self):
+        with self.assertRaises(ValueError):classify_candidate(ident("0.1.14",1000014),ident("0.1.12",4))
+        with self.assertRaises(ValueError):classify_candidate(ident("0.1.14",1000014),ident("0.1.14",1000014),ident("0.1.15",1000015))
     def test_enrollment_and_current_intent(self):
         with patch.dict(os.environ,{"XBOXHUB_QUALIFIED_WORKFLOW_ID":"987","XBOXHUB_QUALIFIED_WORKFLOW_BLOB_SHA":"e"*40}):
             validate_run(self.run,self.metadata,self.fake,json.loads)
