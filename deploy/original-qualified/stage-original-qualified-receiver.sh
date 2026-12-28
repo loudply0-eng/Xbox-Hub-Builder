@@ -10,8 +10,8 @@ for n in agent_original_qualified.py qualified_trust.py qualified_commit.py rele
   [[ -f "$bundle/$n" && ! -L "$bundle/$n" ]] || { echo "STOP: reviewed member missing: $n"; exit 1; }
 done
 (cd "$bundle"; sha256sum -c <<'PINS'
-d50c1700ebdea2ed86ec2e53f1824a1d708d18d02f5deae79710768eb4b619ac  agent_original_qualified.py
-3a164f6c8f1b0c97fd066dcd74d9da41120240e5f422195bead5a2c69237f009  qualified_trust.py
+18047a74658c70e2b544657d105338ee738144cc9f46b92d6083cb13b1af6b32  agent_original_qualified.py
+7c81df14cb371f3b0f226f72cc7d5dc6bb73e678276ebe150892ba3ac15ca320  qualified_trust.py
 d421c84ee24838ce921154b267598a1c34031eeec443d01772f51c7e71772711  qualified_commit.py
 04560fddf1708c50a7cd07f6dc6c1f42f02bff33edcdb95fc021a57010b166a5  release_guard.py
 PINS
