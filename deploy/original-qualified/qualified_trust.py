@@ -48,3 +48,19 @@ def assert_current_intent(metadata,http_json,json_loads_strict):
     pin=current_intent(http_json,json_loads_strict)
     need(pin is not None and pin["sourceSha"]==metadata.get("sourceSha") and pin["version"]==metadata.get("version"),"Protected release intent has changed or been disabled")
     return pin
+
+def bind_run_artifact(run,release_asset,http_json):
+    """Bind mutable prerelease archive metadata to GitHub's immutable run artifact record."""
+    run_id=run.get("id"); head=run.get("head_sha")
+    need(type(run_id) is int and run_id>0 and isinstance(head,str) and SHA40.fullmatch(head),"Run identity malformed")
+    record=http_json(f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100")
+    arts=record.get("artifacts")
+    need(record.get("total_count")==1 and isinstance(arts,list) and len(arts)==1,"Exact protected run artifact missing or ambiguous")
+    a=arts[0]; provenance=a.get("workflow_run",{})
+    digest=a.get("digest"); size=a.get("size_in_bytes")
+    need(type(a.get("id")) is int and a["id"]>0 and a.get("name")=="xboxhub-qualified-encrypted-handoff" and a.get("expired") is False and
+         isinstance(digest,str) and re.fullmatch(r"sha256:[a-f0-9]{64}",digest) and type(size) is int and 0<size<=838860800 and
+         provenance.get("id")==run_id and provenance.get("head_sha")==head,"Protected run artifact provenance missing, expired, or malformed")
+    need(release_asset.get("name")=="xboxhub-qualified-handoff.zip" and release_asset.get("digest")==digest and release_asset.get("size")==size,
+         "Release archive does not match the protected run's actual output")
+    return {"id":a["id"],"digest":digest,"size":size}
