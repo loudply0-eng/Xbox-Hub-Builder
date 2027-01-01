@@ -1,5 +1,12 @@
 # Xbox Hub Builder
 
+## Release status (2027-01-01)
+
+The [0.1.12 Oracle mirror](https://github.com/loudply0-eng/Xbox-Hub-Builder/releases/tag/xboxhub-0.1.12-oracle-mirror) is the public stable-channel reference. Its release notes state that its ZIP matches the signed stable manifest; the exact application source commit and originating build remain unverified. This mirror is not a build from the Builder tag.
+
+The 0.1.10 stable-feed and 0.1.11 candidate descriptions below document earlier checks, not the latest release. Automation and OCI setup statements below are historical and require separate verification.
+
+
 Public repository for reviewed build automation only. The authoritative application source remains private in [loudply0-eng/Xbox-Hub-for-PC](https://github.com/loudply0-eng/Xbox-Hub-for-PC).
 
 ## Security boundary
